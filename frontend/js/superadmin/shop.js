@@ -75,6 +75,14 @@ async function saCreateShopItem() {
     statusEl.style.color = '#ff6b6b';
     return;
   }
+  if (kategori === 'func-banner') {
+    const f = iconInput.files && iconInput.files[0];
+    if (!f) { statusEl.textContent = '⚠️ Banner wajib punya foto atau video.'; statusEl.style.color = '#ff6b6b'; return; }
+    const isVideo = /^video\/(mp4|webm)$/.test(f.type), isImage = /^image\/(png|jpe?g|webp|gif)$/.test(f.type);
+    if (!isVideo && !isImage) { statusEl.textContent = '⚠️ Banner harus foto (PNG/JPG/WebP/GIF) atau video MP4/WebM.'; statusEl.style.color = '#ff6b6b'; return; }
+    const maxMb = isVideo ? SA_BANNER_MAX_VIDEO_MB : SA_BANNER_MAX_IMAGE_MB;
+    if (f.size > maxMb * 1048576) { statusEl.textContent = `⚠️ ${isVideo ? 'Video' : 'Foto'} banner maksimal ${maxMb} MB (file ini ${(f.size / 1048576).toFixed(1)} MB).`; statusEl.style.color = '#ff6b6b'; return; }
+  }
   if ((kategori === 'func-border' || kategori === 'func-background') && !(iconInput.files && iconInput.files[0])) {
     statusEl.textContent = '⚠️ Item Func wajib punya gambar — gambar ini yang dipakai sebagai border/background akun.';
     statusEl.style.color = '#ff6b6b';
@@ -87,10 +95,18 @@ async function saCreateShopItem() {
 
   try {
     let iconUrl = null;
+    let mediaType = 'image'; // 'video' hanya untuk banner berupa video
 
     // Icon opsional — kalau ada file dipilih, upload dulu ke Cloudinary
     // lewat endpoint event-upload.js (mode profile-photo, folder gambar umum)
-    if (iconInput.files && iconInput.files[0]) {
+    if (kategori === 'func-banner') {
+      // Banner (foto/video) diunggah LANGSUNG ke Cloudinary dari browser: lewat /api/event-upload (base64)
+      // video akan terpotong batas ukuran request Vercel.
+      const file = iconInput.files[0];
+      mediaType = file.type.startsWith('video/') ? 'video' : 'image';
+      statusEl.textContent = mediaType === 'video' ? 'Upload video banner...' : 'Upload foto banner...';
+      iconUrl = await saUploadShopBanner(file);
+    } else if (iconInput.files && iconInput.files[0]) {
       const file = iconInput.files[0];
       statusEl.textContent = 'Upload icon...';
 
@@ -127,6 +143,7 @@ async function saCreateShopItem() {
         nama, harga, deskripsi,
         icon: iconUrl,
         kategori,
+        mediaType: kategori === 'func-banner' ? mediaType : undefined,
         koinType,
         eventId: koinType === 'event' ? eventId : undefined,
         stokType,
@@ -148,6 +165,7 @@ async function saCreateShopItem() {
     document.getElementById('sa-shop-stok-jumlah').value = '';
     document.getElementById('sa-shop-stok-jumlah').style.display = 'none';
     iconInput.value = '';
+    iconInput.accept = iconInput.dataset.origAccept || iconInput.accept; // kembalikan filter file (banner mengizinkan video)
     saLoadShopList();
   } catch (err) {
     console.error('Gagal membuat item shop:', err);
@@ -191,7 +209,9 @@ async function saLoadShopList() {
         ? `<button onclick="saRestockItem('${item.id}')" style="background:rgba(0,194,255,0.15); border:1px solid rgba(0,194,255,0.3); color:#00c2ff; border-radius:6px; padding:6px 10px; font-size:11px; cursor:pointer; flex-shrink:0;">Restock</button>`
         : '';
 
-      const kategoriBadge = item.kategori === 'func-border'
+      const kategoriBadge = item.kategori === 'func-banner'
+        ? '<span style="font-size:9px; padding:1px 6px; border-radius:8px; background:rgba(255,210,63,0.18); color:#ffd23f; margin-left:4px;">Banner</span>'
+        : item.kategori === 'func-border'
         ? '<span style="font-size:9px; padding:1px 6px; border-radius:8px; background:rgba(0,229,192,0.15); color:#00e5c0; margin-left:4px;">Border</span>'
         : item.kategori === 'func-background'
         ? '<span style="font-size:9px; padding:1px 6px; border-radius:8px; background:rgba(0,229,192,0.15); color:#00e5c0; margin-left:4px;">Background</span>'
@@ -200,7 +220,7 @@ async function saLoadShopList() {
       return `
       <div style="display:flex; align-items:center; gap:10px; padding:10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:8px;">
         <div style="width:36px; height:36px; border-radius:8px; overflow:hidden; background:rgba(255,255,255,0.06); display:flex; align-items:center; justify-content:center; font-size:18px; flex-shrink:0;">
-          ${item.icon ? `<img src="${item.icon}" style="width:100%; height:100%; object-fit:cover;">` : '🎁'}
+          ${item.icon ? (item.mediaType === 'video' ? `<video src="${item.icon}" muted loop autoplay playsinline preload="metadata" style="width:100%; height:100%; object-fit:cover;"></video>` : `<img src="${item.icon}" style="width:100%; height:100%; object-fit:cover;">`) : '🎁'}
         </div>
         <div style="flex:1; min-width:0;">
           <div style="font-size:12px; color:#fff; font-weight:600;">${saEscHtml(item.nama)}${kategoriBadge}</div>
@@ -290,4 +310,47 @@ function saSwitchShopSubtab(subtab) {
   if (subtab === 'gacha') {
     saLoadGachaConfig();
   }
+}
+
+/* ═══════════════════════════════════════════════
+   BANNER PROFIL (foto/video) — kategori item 'func-banner'
+   Item Func ketiga selain Border & Background: dipasang (equip) ke slot equippedBanner dan tampil di akun.html.
+   Panel ini menambah opsi kategori ke form (markup form ada di luar file ini) dan mengizinkan video.
+═══════════════════════════════════════════════ */
+const SA_BANNER_MAX_VIDEO_MB = 8; // video banner dimuat di HP anggota: jaga tetap ringan
+const SA_BANNER_MAX_IMAGE_MB = 4;
+
+async function saUploadShopBanner(file) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('upload_preset', 'event_poster_unsigned'); // preset yang sama dengan upload poster event
+  const res = await fetch('https://api.cloudinary.com/v1_1/mclectmg/auto/upload', { method: 'POST', body: form });
+  const data = await res.json();
+  if (!res.ok) throw new Error((data.error && data.error.message) || 'Upload banner ke Cloudinary gagal');
+  return data.secure_url;
+}
+
+function saSetupShopBannerOption() {
+  const sel = document.getElementById('sa-shop-kategori');
+  const iconInput = document.getElementById('sa-shop-icon-input');
+  if (!sel || !iconInput) return false;
+  if (!Array.from(sel.options).some(o => o.value === 'func-banner')) {
+    const opt = document.createElement('option');
+    opt.value = 'func-banner';
+    opt.textContent = 'Func: Banner Profil (foto/video)';
+    sel.appendChild(opt);
+  }
+  if (!sel.dataset.bannerBound) {
+    sel.dataset.bannerBound = '1';
+    iconInput.dataset.origAccept = iconInput.accept || 'image/*';
+    sel.addEventListener('change', () => {
+      iconInput.accept = sel.value === 'func-banner' ? 'image/*,video/mp4,video/webm' : (iconInput.dataset.origAccept || 'image/*');
+    });
+  }
+  return true;
+}
+
+if (!saSetupShopBannerOption()) {
+  const saBannerObserver = new MutationObserver(() => { if (saSetupShopBannerOption()) saBannerObserver.disconnect(); });
+  saBannerObserver.observe(document.body, { childList: true, subtree: true });
 }
