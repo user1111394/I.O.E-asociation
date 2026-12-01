@@ -191,6 +191,7 @@ export async function handleGacha(ctx, res) {
             backpack.push({
               itemId: item.id, nama: item.nama, icon: item.icon,
               deskripsi: item.deskripsi, kategori: item.kategori || 'save', quantity: 1,
+              mediaType: item.mediaType || 'image',
             });
           }
           await kvSet(`backpack:${memberId}`, backpack);

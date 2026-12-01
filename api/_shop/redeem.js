@@ -214,6 +214,7 @@ export async function handleRedeem(ctx, res) {
             icon: itemToGrant.icon,
             deskripsi: itemToGrant.deskripsi,
             kategori: itemToGrant.kategori || 'save',
+            mediaType: itemToGrant.mediaType || 'image',
             quantity: 1,
           });
         }

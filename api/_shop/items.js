@@ -37,7 +37,7 @@ export async function handleItems(ctx, res) {
   // ADD-ITEM — Admin tambah item baru ke shop
   // ══════════════════════════════════════
   if (action === 'add-item') {
-    const { adminToken, nama, harga, icon, deskripsi, koinType, eventId, stokType, stokJumlah, kategori } = req.body;
+    const { adminToken, nama, harga, icon, deskripsi, koinType, eventId, stokType, stokJumlah, kategori, mediaType } = req.body;
 
     const isValidAdmin = await verifyAdminAccess(adminToken);
     if (!isValidAdmin) return res.status(403).json({ error: 'Akses admin tidak valid' });
@@ -57,7 +57,13 @@ export async function handleItems(ctx, res) {
     //                        di akun.html (pakai gambar 'icon' item ini).
     //  - 'func-background' : bisa di-equip member sebagai background foto
     //                        profil di akun.html (pakai gambar 'icon' item ini).
-    const finalKategori = ['func-border', 'func-background'].includes(kategori) ? kategori : 'save';
+    const finalKategori = ['func-border', 'func-background', 'func-banner'].includes(kategori) ? kategori : 'save';
+    // 'func-banner' = banner profil di akun.html (foto ATAU video). Wajib punya media dari Cloudinary;
+    // mediaType 'image' | 'video' menentukan cara memutarnya di halaman. Kategori lain selalu 'image'.
+    const finalMediaType = finalKategori === 'func-banner' && mediaType === 'video' ? 'video' : 'image';
+    if (finalKategori === 'func-banner' && !/^https:\/\/res\.cloudinary\.com\//.test(String(icon || ''))) {
+      return res.status(400).json({ error: 'Item banner wajib punya foto/video dari Cloudinary' });
+    }
 
     // koinType: 'global' (default) atau 'event'. Item bertipe 'event' wajib
     // punya eventId — item ini hanya bisa dibeli pakai koin event tersebut,
@@ -91,6 +97,7 @@ export async function handleItems(ctx, res) {
         icon: icon || null,
         deskripsi: deskripsi ? String(deskripsi).slice(0, 500) : '',
         kategori: finalKategori,
+        mediaType: finalMediaType,
         koinType: finalKoinType,
         eventId: finalKoinType === 'event' ? eventId : null,
         stokType: finalStokType,
@@ -265,6 +272,7 @@ export async function handleItems(ctx, res) {
           icon: item.icon,
           deskripsi: item.deskripsi,
           kategori: item.kategori || 'save',
+          mediaType: item.mediaType || 'image',
           quantity: 1,
         });
       }
@@ -309,6 +317,7 @@ export async function handleItems(ctx, res) {
         backpack,
         equippedBorder: acc.equippedBorder || null,
         equippedBackground: acc.equippedBackground || null,
+        equippedBanner: acc.equippedBanner || null,
       });
     } catch (e) {
       return res.status(500).json({ error: e.message });
@@ -333,15 +342,16 @@ export async function handleItems(ctx, res) {
       const owned = backpack.find(it => it.itemId === itemId);
       if (!owned) return res.status(404).json({ error: 'Item ini tidak ada di backpack kamu' });
 
-      if (owned.kategori !== 'func-border' && owned.kategori !== 'func-background') {
+      if (owned.kategori !== 'func-border' && owned.kategori !== 'func-background' && owned.kategori !== 'func-banner') {
         return res.status(400).json({ error: 'Item ini bukan item Func, tidak bisa dipakai (equip)' });
       }
 
-      const slot = owned.kategori === 'func-border' ? 'equippedBorder' : 'equippedBackground';
+      const slot = owned.kategori === 'func-border' ? 'equippedBorder' : owned.kategori === 'func-banner' ? 'equippedBanner' : 'equippedBackground';
       const acc = await kvGet(`account:${memberId}`);
       if (!acc) return res.status(404).json({ error: 'Akun tidak ditemukan' });
 
-      acc[slot] = { itemId: owned.itemId, nama: owned.nama, icon: owned.icon };
+      // banner membawa mediaType (foto/video); border & background tetap { itemId, nama, icon }
+      acc[slot] = { itemId: owned.itemId, nama: owned.nama, icon: owned.icon, ...(owned.kategori === 'func-banner' ? { mediaType: owned.mediaType === 'video' ? 'video' : 'image' } : {}) };
       const saved = await kvSet(`account:${memberId}`, acc);
       if (!saved) return res.status(500).json({ error: 'Gagal menyimpan perubahan equip' });
 
@@ -360,8 +370,8 @@ export async function handleItems(ctx, res) {
     const account = await verifyMemberSession(memberId, sessionToken);
     if (!account) return res.status(401).json({ error: 'Session tidak valid, silakan login ulang' });
 
-    if (slot !== 'equippedBorder' && slot !== 'equippedBackground') {
-      return res.status(400).json({ error: 'slot harus equippedBorder atau equippedBackground' });
+    if (slot !== 'equippedBorder' && slot !== 'equippedBackground' && slot !== 'equippedBanner') {
+      return res.status(400).json({ error: 'slot harus equippedBorder, equippedBackground, atau equippedBanner' });
     }
 
     try {
