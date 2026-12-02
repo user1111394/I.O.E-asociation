@@ -332,7 +332,7 @@ async function saUploadShopBanner(file) {
 
 function saSetupShopBannerOption() {
   const sel = document.getElementById('sa-shop-kategori');
-  const iconInput = document.getElementById('sa-shop-icon-input');
+  const iconInput = document.getElementById('sa-shop-icon');
   if (!sel || !iconInput) return false;
   if (!Array.from(sel.options).some(o => o.value === 'func-banner')) {
     const opt = document.createElement('option');
