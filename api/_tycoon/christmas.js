@@ -4,7 +4,10 @@
 // Hanya named export (tanpa export default).
 //
 // State (Upstash Redis): xmastree:{memberId} ->
-//   { growth, totalWaters, lastWateredAt, ornamentsCrafted, ornamentsInstalled, giftsReadyAt, giftsEventId, treeEventId }
+//   { growth, totalWaters, lastWateredAt, ornamentsCrafted, ornamentsInstalled, giftsReadyAt, giftsEventId, treeEventId, starPlaced }
+//   Aturan: bola hanya bisa DIPASANG kalau pohon 7/7; kado hanya bisa DIBUKA setelah bintang ⭐ dipasang (starPlaced)
+//   dan timer kado habis. Bintang dibeli dengan koin event (STAR_COST), berlaku untuk semua bola terpasang, dan
+//   habis setelah kado dibuka (kelompok bola berikutnya butuh bintang baru).
 //   treeEventId  = event pemilik pohon; giftsEventId = event tempat bola dipasang (kado dibuka di event yang sama).
 //   Kalau event asal sudah DIHAPUS, state direkonsiliasi (lihat reconcile): pohon direset bersih, kado tidak terkunci.
 // Koin event: eventcoin:{eventId}:{memberId}; koin global: coins:{memberId} (angka; dikelola bersama shop.js).
@@ -22,6 +25,7 @@ const XMAS_TREE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const XMAS_TREE_MAX_GROWTH = 7;
 const XMAS_TREE_COINS = 10;      // nilai informasi pada respons siram; TIDAK mengkredit saldo
 const ORNAMENT_COST = 50;        // koin event per bola
+const STAR_COST = 500;           // koin event untuk bintang ⭐ (mahal: 10x harga bola)
 const GIFT_DELAY_MS = 24 * 60 * 60 * 1000;
 const MAX_GIFTS_PER_OPEN = 500;
 const EVENT_DB_URL = process.env.EVENT_FIREBASE_DB_URL || 'https://storage-event-a5d18-default-rtdb.asia-southeast1.firebasedatabase.app';
@@ -30,7 +34,7 @@ const GACHA_MAX_COIN = 1000000;
 
 const DEFAULT_STATE = {
   growth: 0, totalWaters: 0, lastWateredAt: 0,
-  ornamentsCrafted: 0, ornamentsInstalled: 0, giftsReadyAt: null, giftsEventId: null, treeEventId: null,
+  ornamentsCrafted: 0, ornamentsInstalled: 0, giftsReadyAt: null, giftsEventId: null, treeEventId: null, starPlaced: false,
 };
 
 async function loadState(memberId) {
@@ -59,6 +63,7 @@ async function reconcile(state, eventId) {
         ornamentsInstalled: s.ornamentsInstalled || 0,
         giftsReadyAt: s.ornamentsInstalled > 0 ? (s.giftsReadyAt ?? null) : null,
         giftsEventId: s.ornamentsInstalled > 0 ? s.giftsEventId : null,
+        starPlaced: s.ornamentsInstalled > 0 ? !!s.starPlaced : false, // bintang ikut dipertahankan selama masih ada bola terpasang
       };
       reset = true;
     }
@@ -200,6 +205,8 @@ export async function handleChristmas(ctx, res) {
       ornamentsCrafted: s.ornamentsCrafted,
       ornamentsInstalled: s.ornamentsInstalled,
       giftsReadyAt: s.giftsReadyAt,
+      starPlaced: !!s.starPlaced,
+      starCost: STAR_COST,
       craftCost: ORNAMENT_COST,
       maxGrowth: XMAS_TREE_MAX_GROWTH,
       stateReset, // true = pohon baru direset karena event lama sudah dihapus
@@ -273,6 +280,13 @@ export async function handleChristmas(ctx, res) {
       if (rc.error) return res.status(502).json(ERR_VERIFY);
       const state = rc.state;
       if (!state.ornamentsCrafted) return res.status(400).json({ error: 'Belum ada bola yang dibuat' });
+      // bola hanya bisa dipasang kalau pohon sudah tumbuh sempurna (membuat bola tetap boleh kapan saja)
+      if ((state.growth || 0) < XMAS_TREE_MAX_GROWTH) {
+        return res.status(400).json({
+          error: `Pohon belum tumbuh sempurna (${state.growth || 0}/${XMAS_TREE_MAX_GROWTH}). Siram sampai ${XMAS_TREE_MAX_GROWTH}/${XMAS_TREE_MAX_GROWTH} dulu sebelum memasang bola.`,
+          growth: state.growth || 0,
+        });
+      }
       // satu kelompok kado = satu event yang MASIH ADA (cegah memilih pool event lain saat membuka);
       // kado dari event yang sudah dihapus dipindah ke event ini oleh reconcile
       if (rc.conflict) {
@@ -296,6 +310,36 @@ export async function handleChristmas(ctx, res) {
     });
   }
 
+  // ── Pasang bintang ⭐: item mahal yang "memicu" semua bola terpasang berubah jadi kado (syarat buka kado) ──
+  if (action === 'place-star') {
+    const eventId = String(body.eventId || '');
+    if (!EVENT_ID_RE.test(eventId)) return res.status(400).json({ error: 'eventId tidak valid' });
+    return withMemberLock(memberId, res, async () => {
+      const rc = await reconcile(await loadState(memberId), eventId);
+      if (rc.error) return res.status(502).json(ERR_VERIFY);
+      const state = rc.state;
+      if (!(state.ornamentsInstalled > 0)) return res.status(400).json({ error: 'Pasang bola dulu sebelum memasang bintang.' });
+      if (state.starPlaced) return res.status(400).json({ error: 'Bintang sudah terpasang.' });
+      if (rc.conflict) return res.status(400).json({ error: 'Kado event lain belum dibuka. Buka dulu sebelum memasang bintang di event ini.' });
+      const coinKey = `eventcoin:${eventId}:${memberId}`;
+      const raw = await kvCmd('get', coinKey);
+      const balance = raw === null || raw === undefined ? 0 : Number(raw);
+      if (!Number.isFinite(balance)) return res.status(500).json({ error: 'Format saldo koin tidak dikenali. Hubungi admin.' });
+      if (balance < STAR_COST) return res.status(400).json({ error: 'Koin tidak cukup' });
+      const left = Number(await kvCmd('decrby', coinKey, STAR_COST)); // atomik; dikembalikan kalau saldo berubah & jadi negatif
+      if (!(left >= 0)) {
+        await kvCmd('incrby', coinKey, STAR_COST);
+        return res.status(400).json({ error: 'Koin tidak cukup' });
+      }
+      const next = { ...state, starPlaced: true };
+      if (!(await kvSet(stateKey, next))) {
+        await kvCmd('incrby', coinKey, STAR_COST); // gagal simpan -> koin dikembalikan
+        return res.status(500).json({ error: 'Gagal memasang bintang. Koin dikembalikan.' });
+      }
+      return res.status(200).json({ success: true, starPlaced: true, coinsLeft: left, giftsReadyAt: next.giftsReadyAt });
+    });
+  }
+
   // ── Buka kado (Hidden Gacha): 1 undian per bola terpasang, hasil langsung berupa teks ──
   if (action === 'open-gift') {
     const eventId = String(body.eventId || '');
@@ -304,6 +348,8 @@ export async function handleChristmas(ctx, res) {
       const loaded = await loadState(memberId);
       const now = Date.now();
       if (!(loaded.ornamentsInstalled > 0)) return res.status(400).json({ error: 'Belum ada bola terpasang' });
+      // bola baru berubah jadi kado setelah bintang ⭐ dipasang
+      if (!loaded.starPlaced) return res.status(400).json({ error: 'Pasang bintang ⭐ dulu supaya bola berubah jadi kado.', needStar: true });
       if (!loaded.giftsReadyAt || loaded.giftsReadyAt > now) {
         return res.status(400).json({ error: `Kado belum siap. Tunggu ${fmtWait((loaded.giftsReadyAt || now) - now)}.`, giftsReadyAt: loaded.giftsReadyAt });
       }
@@ -337,7 +383,7 @@ export async function handleChristmas(ctx, res) {
       }
 
       // state di-reset dulu; kalau pemberian koin gagal, state dan koin dikembalikan
-      const next = { ...state, ornamentsInstalled: 0, giftsReadyAt: null, giftsEventId: null };
+      const next = { ...state, ornamentsInstalled: 0, giftsReadyAt: null, giftsEventId: null, starPlaced: false }; // bintang habis dipakai
       if (!(await kvSet(stateKey, next))) return res.status(500).json({ error: 'Gagal menyimpan. Coba lagi.' });
       const credited = [];
       try {
