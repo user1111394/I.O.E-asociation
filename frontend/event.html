@@ -410,6 +410,8 @@
     60%  { transform: translate3d(calc(var(--sway, 14px) * -1), 115px, 0); }
     100% { transform: translate3d(0, 200px, 0); opacity: 0; }
   }
+  .xmas-hint { font-size: 0.76rem; font-weight: 700; color: #8a6100; min-height: 18px; margin-top: 6px; line-height: 1.35; }
+  .xmas-btn.star { background: linear-gradient(#ffd23f, #e0a800); color: #4a3200; box-shadow: 0 2px 0 #8a6100; }
   .xmas-btn.gift { background: linear-gradient(#f5b82e, #d99a14); color: #4a3200; box-shadow: 0 2px 0 #8a6100; }
   .xmas-btn[hidden] { display: none; }
   .xmas-spinner { display: inline-block; width: 14px; height: 14px; border: 3px solid #c9b48a; border-top-color: #2f6f4e; border-radius: 50%; animation: xmas-spin 0.8s linear infinite; vertical-align: -2px; margin-right: 6px; }
@@ -1359,9 +1361,11 @@
         <div class="xmas-ground">
           <div class="xmas-stats">Memuat...</div>
           <div class="xmas-gift"></div>
+          <div class="xmas-hint"></div>
           <div class="xmas-msg"></div>
           <div class="xmas-actions">
             <button type="button" class="xmas-btn gift" data-act="open" hidden>🎁 Buka Kado</button>
+            <button type="button" class="xmas-btn star" data-act="star" hidden>⭐ Pasang Bintang (500 🪙)</button>
             <button type="button" class="xmas-btn" data-act="craft" disabled>🛠️ Craft Bola (50 🪙)</button>
             <button type="button" class="xmas-btn alt" data-act="install" disabled>🎄 Pasang Bola</button>
           </div>
@@ -1370,7 +1374,8 @@
     document.body.appendChild(overlay);
     const q = (s) => overlay.querySelector(s);
     const treeEl = q('.xmas-tree'), ornEl = q('.xmas-orn'), statsEl = q('.xmas-stats');
-    const giftEl = q('.xmas-gift'), msgEl = q('.xmas-msg');
+    const giftEl = q('.xmas-gift'), msgEl = q('.xmas-msg'), hintEl = q('.xmas-hint');
+    const starBtn = q('[data-act="star"]');
     const openBtn = q('[data-act="open"]'), craftBtn = q('[data-act="craft"]'), installBtn = q('[data-act="install"]');
     let st = null, busy = false, alive = true, offset = 0;
 
@@ -1379,7 +1384,8 @@
     const serverNow = () => Date.now() + offset;
 
     function renderGift() {
-      if (!st || !st.giftsReadyAt || !(st.ornamentsInstalled > 0)) { giftEl.textContent = ''; return; }
+      // hitung mundur kado baru relevan setelah bintang dipasang (sebelum itu bola belum berubah jadi kado)
+      if (!st || !st.giftsReadyAt || !(st.ornamentsInstalled > 0) || !st.starPlaced) { giftEl.textContent = ''; return; }
       const left = st.giftsReadyAt - serverNow();
       if (left <= 0) { giftEl.textContent = '🎁 Kado sudah siap!'; return; }
       const min = Math.ceil(left / 60000);
@@ -1388,12 +1394,22 @@
     function render() {
       if (!st) return;
       treeEl.textContent = stageOf(st.growth || 0);
-      ornEl.textContent = '🔴'.repeat(Math.min(st.ornamentsInstalled || 0, 12));
+      ornEl.textContent = (st.starPlaced ? '⭐ ' : '') + '🔴'.repeat(Math.min(st.ornamentsInstalled || 0, 12));
       statsEl.textContent = `Bola dibuat: ${st.ornamentsCrafted || 0} | Bola terpasang: ${st.ornamentsInstalled || 0}`;
       craftBtn.textContent = `🛠️ Craft Bola (${st.craftCost || 50} 🪙)`;
       craftBtn.disabled = busy || IS_PREVIEW;
-      installBtn.disabled = busy || IS_PREVIEW || !(st.ornamentsCrafted > 0);
-      const giftReady = !!(st.ornamentsInstalled > 0 && st.giftsReadyAt && st.giftsReadyAt <= serverNow());
+      // bola hanya bisa dipasang kalau pohon sudah 7/7 (server juga menolak)
+      const maxG = st.maxGrowth || 7, treeFull = (st.growth || 0) >= maxG;
+      installBtn.disabled = busy || IS_PREVIEW || !(st.ornamentsCrafted > 0) || !treeFull;
+      let hint = '';
+      if (st.ornamentsCrafted > 0 && !treeFull) hint = `🌱 Pohon harus ${maxG}/${maxG} dulu untuk memasang bola (sekarang ${st.growth || 0}/${maxG}). Siram pohon lewat quest harian.`;
+      else if (st.ornamentsInstalled > 0 && !st.starPlaced) hint = '⭐ Pasang bintang supaya bola berubah jadi kado.';
+      hintEl.textContent = hint;
+      // bintang ⭐: muncul saat ada bola terpasang dan bintang belum dipasang
+      starBtn.hidden = !(st.ornamentsInstalled > 0 && !st.starPlaced);
+      starBtn.textContent = `⭐ Pasang Bintang (${st.starCost || 500} 🪙)`;
+      starBtn.disabled = busy || IS_PREVIEW;
+      const giftReady = !!(st.ornamentsInstalled > 0 && st.starPlaced && st.giftsReadyAt && st.giftsReadyAt <= serverNow());
       openBtn.hidden = !giftReady;
       openBtn.textContent = `🎁 Buka ${st.ornamentsInstalled || 0} Kado`;
       openBtn.disabled = busy || IS_PREVIEW;
@@ -1407,7 +1423,7 @@
       busy = false;
       if (!alive) return;
       if (!ok) { say(data.error || 'Gagal. Coba lagi nanti.', true); render(); return; }
-      for (const k of ['ornamentsCrafted', 'ornamentsInstalled', 'giftsReadyAt']) if (k in data) st[k] = data[k];
+      for (const k of ['ornamentsCrafted', 'ornamentsInstalled', 'giftsReadyAt', 'starPlaced']) if (k in data) st[k] = data[k];
       onOk(data);
       render();
     }
@@ -1420,6 +1436,8 @@
       });
     });
 
+    starBtn.addEventListener('click', () => act('place-star', { eventId }, (d) => say(`⭐ Bintang terpasang! Bola berubah jadi kado. Sisa koin: ${d.coinsLeft} 🪙`)));
+
     // Buka kado: server membaca daftar hadiah dari event di Firebase (BUKAN dari browser, supaya
     // member tidak bisa mengirim daftar hadiah buatannya sendiri). Hasil ditampilkan sebagai teks.
     openBtn.addEventListener('click', async () => {
@@ -1431,7 +1449,7 @@
       busy = false;
       if (!alive) return;
       if (!ok) { say(data.error || 'Gagal membuka kado. Coba lagi nanti.', true); render(); return; }
-      st.ornamentsInstalled = 0; st.giftsReadyAt = null;
+      st.ornamentsInstalled = 0; st.giftsReadyAt = null; st.starPlaced = false; // bintang habis dipakai
       say('');
       render();
       showXmasRewards(data.rewards || []);
@@ -1443,7 +1461,7 @@
 
     (async () => {
       if (IS_PREVIEW) { // preview: data contoh, server tidak dipanggil
-        st = { growth: 3, ornamentsCrafted: 1, ornamentsInstalled: 2, giftsReadyAt: Date.now() + 5.5 * 3600 * 1000, craftCost: 50 };
+        st = { growth: 3, ornamentsCrafted: 1, ornamentsInstalled: 2, giftsReadyAt: Date.now() + 5.5 * 3600 * 1000, craftCost: 50, starPlaced: false, starCost: 500, maxGrowth: 7 };
         say('👀 Preview: server tidak dipanggil');
         return render();
       }
