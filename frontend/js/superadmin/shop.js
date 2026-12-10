@@ -51,7 +51,6 @@ async function saPopulateShopEventDropdown() {
 function saEnsureEventOnlyCheckbox() {
   if (document.getElementById('sa-shop-eventonly')) return;
   const btn = document.getElementById('sa-shop-submit-btn');
-  const eventOnly = !!(document.getElementById('sa-shop-eventonly') || {}).checked;
   if (!btn || !btn.parentNode) return;
   const label = document.createElement('label');
   label.style.cssText = 'display:flex; align-items:center; gap:8px; margin:8px 0; font-size:12px; color:#ffd23f; cursor:pointer;';
@@ -61,6 +60,7 @@ function saEnsureEventOnlyCheckbox() {
 
 async function saCreateShopItem() {
   saEnsureEventOnlyCheckbox();
+  const eventOnly = !!(document.getElementById('sa-shop-eventonly') || {}).checked;
   const nama = document.getElementById('sa-shop-nama').value.trim();
   const harga = parseInt(document.getElementById('sa-shop-harga').value, 10);
   const kategori = document.getElementById('sa-shop-kategori').value;
