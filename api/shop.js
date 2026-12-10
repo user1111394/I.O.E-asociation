@@ -197,7 +197,9 @@ export default async function handler(req, res) {
       });
       if (changed) await kvSet('shop:items', items);
 
-      return res.status(200).json({ items });
+      // Item "khusus kado" (eventOnly) hanya terlihat oleh admin (adminToken valid); toko member tidak melihatnya.
+      const isAdmin = req.body.adminToken ? await verifyAdminAccess(req.body.adminToken) : false;
+      return res.status(200).json({ items: isAdmin ? items : items.filter(it => !it.eventOnly) });
     } catch (e) {
       return res.status(500).json({ error: e.message });
     }
@@ -414,7 +416,7 @@ export default async function handler(req, res) {
   // ADD-ITEM — Admin tambah item baru ke shop
   // ══════════════════════════════════════
   if (action === 'add-item') {
-    const { adminToken, nama, harga, icon, deskripsi, koinType, eventId, stokType, stokJumlah, kategori, mediaType } = req.body;
+    const { adminToken, nama, harga, icon, deskripsi, koinType, eventId, stokType, stokJumlah, kategori, mediaType, eventOnly } = req.body;
 
     const isValidAdmin = await verifyAdminAccess(adminToken);
     if (!isValidAdmin) return res.status(403).json({ error: 'Akses admin tidak valid' });
@@ -474,6 +476,7 @@ export default async function handler(req, res) {
         icon: icon || null,
         deskripsi: deskripsi ? String(deskripsi).slice(0, 500) : '',
         kategori: finalKategori,
+        eventOnly: eventOnly === true, // true = tidak dijual; hanya didapat dari hadiah (kado Natal, dll.)
         mediaType: finalMediaType,
         koinType: finalKoinType,
         eventId: finalKoinType === 'event' ? eventId : null,
@@ -586,6 +589,7 @@ export default async function handler(req, res) {
       const items = await kvGet('shop:items') || [];
       const item = items.find(it => it.id === itemId);
       if (!item) return res.status(404).json({ error: 'Item tidak ditemukan' });
+      if (item.eventOnly) return res.status(403).json({ error: 'Item ini tidak dijual' });
 
       // Cek & (kalau perlu) reset stok harian sebelum validasi ketersediaan.
       // Tipe 'unlimited' selalu lolos. Tipe 'daily' (stok global) di-reset
