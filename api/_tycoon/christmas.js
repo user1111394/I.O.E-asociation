@@ -156,8 +156,9 @@ export function sanitizeGachaPool(raw) {
     if (!Number.isFinite(weight) || weight <= 0) continue;
     const w = Math.min(weight, 1e6);
     if (r.type === 'item') {
-      const name = String(r.value == null ? '' : r.value).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 40);
-      if (name) pool.push({ type: 'item', name, amount: 1, weight: w });
+      // value = ID item toko (dipilih dari dropdown admin); nama/gambar diambil server dari shop:items saat kado dibuka
+      const itemId = String(r.value == null ? '' : r.value).trim();
+      if (/^[A-Za-z0-9_-]{1,64}$/.test(itemId)) pool.push({ type: 'item', itemId, name: itemId, amount: 1, weight: w });
     } else {
       const amount = Math.floor(Number(r.value));
       if (Number.isFinite(amount) && amount >= 1 && amount <= GACHA_MAX_COIN) pool.push({ type: r.type, amount, weight: w });
@@ -362,12 +363,28 @@ export async function handleChristmas(ctx, res) {
       let ev;
       try { ev = await loadEvent(eventId); } catch (e) { return res.status(502).json({ error: 'Tidak bisa membaca data event. Coba lagi.' }); }
       if (!ev) return res.status(404).json({ error: 'Event tidak ditemukan atau sudah berakhir.' });
-      const pool = sanitizeGachaPool(pickGachaPool(ev)); // sumber tepercaya; body.gachaPool diabaikan
+      let pool = sanitizeGachaPool(pickGachaPool(ev)); // sumber tepercaya; body.gachaPool diabaikan
+      // Hadiah item: cocokkan dengan shop:items. Item yang sudah dihapus dari toko dibuang dari undian.
+      let shopItems = [];
+      if (pool.some(p => p.type === 'item')) {
+        const all = await kvGet('shop:items');
+        shopItems = Array.isArray(all) ? all : [];
+        pool = pool.filter(p => p.type !== 'item' || shopItems.some(it => it.id === p.itemId));
+        pool.forEach(p => { if (p.type === 'item') p.name = String(shopItems.find(it => it.id === p.itemId).nama || p.itemId).slice(0, 40); });
+      }
       if (pool.length === 0) return res.status(400).json({ error: 'Event ini belum punya hadiah kado.' });
 
       const rewards = [];
       const n = Math.min(state.ornamentsInstalled, MAX_GIFTS_PER_OPEN);
-      for (let i = 0; i < n; i++) rewards.push(rollReward(pool, ev.coinName));
+      for (let i = 0; i < n; i++) {
+        const rw = rollReward(pool, ev.coinName);
+        if (rw.type === 'item') {
+          const pk = pool.find(p => p.type === 'item' && p.name === rw.name);
+          const it = pk && shopItems.find(x => x.id === pk.itemId);
+          if (it) { rw.itemId = it.id; rw.icon = it.icon || null; rw.mediaType = it.mediaType || 'image'; rw.kategori = it.kategori || 'save'; }
+        }
+        rewards.push(rw);
+      }
 
       const evKey = `eventcoin:${eventId}:${memberId}`, glKey = `coins:${memberId}`;
       const evSum = rewards.filter(r => r.type === 'eventcoin').reduce((a, r) => a + r.amount, 0);
@@ -386,13 +403,29 @@ export async function handleChristmas(ctx, res) {
       const next = { ...state, ornamentsInstalled: 0, giftsReadyAt: null, giftsEventId: null, starPlaced: false }; // bintang habis dipakai
       if (!(await kvSet(stateKey, next))) return res.status(500).json({ error: 'Gagal menyimpan. Coba lagi.' });
       const credited = [];
+      const itemRewards = rewards.filter(r => r.type === 'item' && r.itemId);
+      let backpackBefore = null;
       try {
+        // item hadiah -> backpack:{memberId} (format sama dengan pembelian di shop.js; maks 100 per jenis)
+        if (itemRewards.length > 0) {
+          const bp = await kvGet(`backpack:${memberId}`);
+          backpackBefore = Array.isArray(bp) ? bp : [];
+          const bpNew = backpackBefore.map(x => ({ ...x }));
+          for (const rw of itemRewards) {
+            const it = shopItems.find(x => x.id === rw.itemId);
+            const ex = bpNew.find(x => x.itemId === rw.itemId);
+            if (ex) ex.quantity = Math.min((ex.quantity || 0) + 1, 100);
+            else bpNew.push({ itemId: it.id, nama: it.nama, icon: it.icon, deskripsi: it.deskripsi || '', kategori: it.kategori || 'save', mediaType: it.mediaType || 'image', quantity: 1 });
+          }
+          if (!(await kvSet(`backpack:${memberId}`, bpNew))) throw new Error('backpack');
+        }
         const balances = {};
         if (evSum > 0) { balances.eventcoin = Number(await kvCmd('incrby', evKey, evSum)); credited.push([evKey, evSum]); }
         if (glSum > 0) { balances.globalcoin = Number(await kvCmd('incrby', glKey, glSum)); credited.push([glKey, glSum]); }
         return res.status(200).json({ success: true, rewards, balances });
       } catch (e) {
         for (const [k, a] of credited) { try { await kvCmd('decrby', k, a); } catch (e2) { /* best effort */ } }
+        if (backpackBefore) { try { await kvSet(`backpack:${memberId}`, backpackBefore); } catch (e2) { /* best effort */ } }
         await kvSet(stateKey, state);
         return res.status(500).json({ error: 'Gagal memberikan hadiah. Coba lagi.' });
       }
