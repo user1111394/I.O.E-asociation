@@ -47,7 +47,20 @@ async function saPopulateShopEventDropdown() {
   }
 }
 
+// Checkbox "Khusus kado" disisipkan sebelum tombol Tambah Item (HTML admin tidak perlu diubah).
+function saEnsureEventOnlyCheckbox() {
+  if (document.getElementById('sa-shop-eventonly')) return;
+  const btn = document.getElementById('sa-shop-submit-btn');
+  const eventOnly = !!(document.getElementById('sa-shop-eventonly') || {}).checked;
+  if (!btn || !btn.parentNode) return;
+  const label = document.createElement('label');
+  label.style.cssText = 'display:flex; align-items:center; gap:8px; margin:8px 0; font-size:12px; color:#ffd23f; cursor:pointer;';
+  label.innerHTML = '<input type="checkbox" id="sa-shop-eventonly"> 🎁 Khusus kado (tidak dijual di Shop, hanya dari hadiah)';
+  btn.parentNode.insertBefore(label, btn);
+}
+
 async function saCreateShopItem() {
+  saEnsureEventOnlyCheckbox();
   const nama = document.getElementById('sa-shop-nama').value.trim();
   const harga = parseInt(document.getElementById('sa-shop-harga').value, 10);
   const kategori = document.getElementById('sa-shop-kategori').value;
@@ -143,6 +156,7 @@ async function saCreateShopItem() {
         nama, harga, deskripsi,
         icon: iconUrl,
         kategori,
+        eventOnly,
         mediaType: kategori === 'func-banner' ? mediaType : undefined,
         koinType,
         eventId: koinType === 'event' ? eventId : undefined,
@@ -164,6 +178,7 @@ async function saCreateShopItem() {
     document.getElementById('sa-shop-stok-type').value = 'unlimited';
     document.getElementById('sa-shop-stok-jumlah').value = '';
     document.getElementById('sa-shop-stok-jumlah').style.display = 'none';
+    const eoBox = document.getElementById('sa-shop-eventonly'); if (eoBox) eoBox.checked = false;
     iconInput.value = '';
     iconInput.accept = iconInput.dataset.origAccept || iconInput.accept; // kembalikan filter file (banner mengizinkan video)
     saLoadShopList();
@@ -178,6 +193,7 @@ async function saCreateShopItem() {
 }
 
 async function saLoadShopList() {
+  saEnsureEventOnlyCheckbox();
   const listEl = document.getElementById('sa-shop-list');
   if (!listEl) return;
 
@@ -185,7 +201,7 @@ async function saLoadShopList() {
     const res = await fetch('/api/shop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'list-items' }),
+      body: JSON.stringify({ action: 'list-items', adminToken: saGetAdminToken() }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Gagal memuat item');
@@ -217,13 +233,14 @@ async function saLoadShopList() {
         ? '<span style="font-size:9px; padding:1px 6px; border-radius:8px; background:rgba(0,229,192,0.15); color:#00e5c0; margin-left:4px;">Background</span>'
         : '';
 
+      const eoBadge = item.eventOnly ? '<span style="font-size:9px; padding:1px 6px; border-radius:8px; background:rgba(255,90,160,0.18); color:#ff5aa0; margin-left:4px;">🎁 Khusus kado</span>' : '';
       return `
       <div style="display:flex; align-items:center; gap:10px; padding:10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:8px;">
         <div style="width:36px; height:36px; border-radius:8px; overflow:hidden; background:rgba(255,255,255,0.06); display:flex; align-items:center; justify-content:center; font-size:18px; flex-shrink:0;">
           ${item.icon ? (item.mediaType === 'video' ? `<video src="${item.icon}" muted loop autoplay playsinline preload="metadata" style="width:100%; height:100%; object-fit:cover;"></video>` : `<img src="${item.icon}" style="width:100%; height:100%; object-fit:cover;">`) : '🎁'}
         </div>
         <div style="flex:1; min-width:0;">
-          <div style="font-size:12px; color:#fff; font-weight:600;">${saEscHtml(item.nama)}${kategoriBadge}</div>
+          <div style="font-size:12px; color:#fff; font-weight:600;">${saEscHtml(item.nama)}${kategoriBadge}${eoBadge}</div>
           <div style="font-size:11px; color:#ffd23f;">${item.koinType === 'event' ? '🎉' : '🪙'} ${item.harga}${item.koinType === 'event' ? ' <span style="color:#ff5aa0;">(event)</span>' : ''}${stokInfo}</div>
         </div>
         ${restockBtn}
