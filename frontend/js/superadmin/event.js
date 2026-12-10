@@ -641,11 +641,39 @@ async function saDeleteDraft(draftId) {
 /* ═══════════════════════════════════════════════
    HADIAH GACHA EVENT (KADO NATAL / KEMBANG API TAHUN BARU)
    Disimpan di event sebagai eventGachaPool (event lama: xmasGachaPool, tetap dibaca server): [{ type, value, weight }].
-   type: 'eventcoin' | 'globalcoin' (value = jumlah koin) | 'item' (value = id/nama item).
+   type: 'eventcoin' | 'globalcoin' (value = jumlah koin) | 'item' (value = ID item toko, dipilih dari dropdown).
    Server membaca pool ini langsung dari Firebase saat kado dibuka (bukan dari browser).
 ═══════════════════════════════════════════════ */
 let saGachaPool = []; // { id, type, value, weight }
 const SA_GACHA_TYPES = { eventcoin: 'Koin Event', globalcoin: 'Koin Global', item: 'Item' };
+
+// Daftar item toko untuk dropdown hadiah (admin: list-items dengan adminToken, sehingga item "khusus kado" ikut muncul).
+let saGiftItems = null; // null = belum dimuat; [] = kosong/gagal
+async function saLoadGiftItems() {
+  if (saGiftItems) return;
+  try {
+    const res = await fetch('/api/shop', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'list-items', adminToken: typeof saGetAdminToken === 'function' ? saGetAdminToken() : '' }),
+    });
+    const data = await res.json();
+    saGiftItems = res.ok && Array.isArray(data.items) ? data.items : [];
+  } catch (e) { saGiftItems = []; }
+  saRenderGachaList();
+}
+
+function saGiftItemSelect(r, style) {
+  const items = saGiftItems || [];
+  const opt = it => `<option value="${saDraftEsc(it.id)}" ${r.value === it.id ? 'selected' : ''}>${saDraftEsc(it.nama)} · ${({ 'func-border': 'border', 'func-background': 'background', 'func-banner': 'banner' })[it.kategori] || 'koleksi'}</option>`;
+  const only = items.filter(it => it.eventOnly), rest = items.filter(it => !it.eventOnly);
+  const missing = r.value && saGiftItems && !items.some(it => it.id === r.value);
+  return `<select onchange="saUpdateGachaField('${r.id}','value',this.value)" style="${style} flex:2;">
+      <option value="">${saGiftItems === null ? 'Memuat item…' : 'Pilih item…'}</option>
+      ${missing ? `<option value="${saDraftEsc(r.value)}" selected>⚠️ Item tidak ditemukan (${saDraftEsc(r.value)})</option>` : ''}
+      ${only.length ? `<optgroup label="🎁 Khusus kado">${only.map(opt).join('')}</optgroup>` : ''}
+      ${rest.length ? `<optgroup label="Item toko biasa">${rest.map(opt).join('')}</optgroup>` : ''}
+    </select>`;
+}
 
 function saAddGachaRow() {
   saGachaPool.push({ id: 'g_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), type: 'eventcoin', value: '', weight: 10 });
@@ -661,7 +689,7 @@ function saUpdateGachaField(id, field, value) {
   const r = saGachaPool.find(r => r.id === id);
   if (!r) return;
   r[field] = field === 'weight' ? Number(value) : value;
-  if (field === 'type') saRenderGachaList(); // placeholder ikut berubah
+  if (field === 'type') { r.value = ''; if (value === 'item') saLoadGiftItems(); saRenderGachaList(); } // value tipe lama tidak dibawa
   else saUpdateGachaPercents();
 }
 
@@ -678,6 +706,7 @@ function saUpdateGachaPercents() {
 function saRenderGachaList() {
   const box = document.getElementById('sa-gacha-list');
   if (!box) return;
+  if (saGiftItems === null && saGachaPool.some(r => r.type === 'item')) saLoadGiftItems();
   const f = 'padding:7px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,90,160,0.2); border-radius:6px; color:#fff; font-size:12px; box-sizing:border-box; min-width:0;';
   box.innerHTML = saGachaPool.map(r => `
     <div style="padding:8px; margin-bottom:6px; border:1px solid rgba(255,255,255,0.12); border-radius:8px;">
@@ -688,9 +717,9 @@ function saRenderGachaList() {
         <button type="button" onclick="saRemoveGachaRow('${r.id}')" aria-label="Hapus hadiah" style="padding:7px 10px; border-radius:6px; background:rgba(255,107,107,0.15); border:1px solid rgba(255,107,107,0.3); color:#ff6b6b;">✕</button>
       </div>
       <div style="display:flex; gap:6px; align-items:center; margin-top:6px;">
-        <input type="text" inputmode="${r.type === 'item' ? 'text' : 'numeric'}" value="${saDraftEsc(r.value)}"
-          placeholder="${r.type === 'item' ? 'ID / nama item' : 'Jumlah koin, mis. 50'}"
-          oninput="saUpdateGachaField('${r.id}','value',this.value)" style="${f} flex:2;">
+        ${r.type === 'item' ? saGiftItemSelect(r, f) : `<input type="text" inputmode="numeric" value="${saDraftEsc(r.value)}"
+          placeholder="Jumlah koin, mis. 50"
+          oninput="saUpdateGachaField('${r.id}','value',this.value)" style="${f} flex:2;">`}
         <input type="number" min="0" step="any" value="${saDraftEsc(r.weight)}" title="Bobot / peluang"
           oninput="saUpdateGachaField('${r.id}','weight',this.value)" style="${f} flex:1;">
         <span id="sa-gacha-pct-${r.id}" style="font-size:11px; color:#ffd166; min-width:44px; text-align:right;"></span>
@@ -704,8 +733,8 @@ function saValidateGachaPool() {
   for (let i = 0; i < saGachaPool.length; i++) {
     const r = saGachaPool[i], n = i + 1, v = String(r.value == null ? '' : r.value).trim();
     if (r.type === 'item') {
-      if (!v) return `Hadiah #${n}: isi ID/nama item.`;
-      if (v.length > 40) return `Hadiah #${n}: nama item maksimal 40 huruf.`;
+      if (!v) return `Hadiah #${n}: pilih item dari dropdown.`;
+      if (saGiftItems && !saGiftItems.some(it => it.id === v)) return `Hadiah #${n}: item sudah tidak ada di toko, pilih item lain.`;
     } else if (!/^\d+$/.test(v) || parseInt(v, 10) < 1 || parseInt(v, 10) > 1000000) {
       return `Hadiah #${n}: jumlah koin harus bilangan bulat 1–1.000.000.`;
     }
