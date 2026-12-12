@@ -66,6 +66,17 @@ async function kvSet(key, value) {
 // hasilnya salah), sehingga request gagal dianggap "key sudah ada"
 // walau sebenarnya belum pernah di-set — inilah yang menyebabkan member
 // dapat error "sudah pernah klaim" padahal reward belum pernah cair.
+async function kvDel(key) {
+  try {
+    const r = await fetch(KV_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${KV_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(['DEL', key]),
+    });
+    return r.ok;
+  } catch (e) { return false; }
+}
+const QUEST_RESET_MS = { daily: 24 * 60 * 60 * 1000, weekly: 7 * 24 * 60 * 60 * 1000 };
 async function kvSetNX(key, value) {
   try {
     const r = await fetch(KV_URL, {
@@ -825,7 +836,7 @@ export default async function handler(req, res) {
   // tadinya pending).
   // ══════════════════════════════════════
   if (action === 'claim-quest') {
-    const { memberId, sessionToken, eventId, questId, rewardCoin, questType, submittedLink, sourceLink, proofImageUrl, eventCreatedAt, unlockDay } = req.body;
+    const { memberId, sessionToken, eventId, questId, rewardCoin, questType, submittedLink, sourceLink, proofImageUrl, eventCreatedAt, unlockDay, resetType } = req.body;
 
     const account = await verifyMemberSession(memberId, sessionToken);
     if (!account) return res.status(403).json({ error: 'Sesi tidak valid, silakan login ulang' });
@@ -890,6 +901,30 @@ export default async function handler(req, res) {
 
     try {
       const claimKey = `questclaimed:${eventId}:${questId}:${memberId}`;
+      const atKey = `questclaimedat:${eventId}:${questId}:${memberId}`;
+
+      // ── Quest berulang (daily/weekly) ──
+      // shop.js tidak punya akses ke Firebase, jadi resetType dikirim client. Seperti eventfirstseen di atas,
+      // nilainya dikunci ke yang PERTAMA diterima server untuk quest ini supaya tidak bisa diubah-ubah lewat devtools.
+      const rtKey = `questresettype:${eventId}:${questId}`;
+      const sentReset = QUEST_RESET_MS[String(resetType)] ? String(resetType) : 'none';
+      let effReset = await kvGet(rtKey);
+      if (!effReset) {
+        const wonRT = await kvSetNX(rtKey, sentReset);
+        effReset = wonRT ? sentReset : (await kvGet(rtKey)) || 'none';
+      }
+      const resetMs = QUEST_RESET_MS[effReset] || 0;
+      if (resetMs) {
+        const prevStatus = await kvGet(claimKey);
+        if (prevStatus === 'approved') {
+          const prevAt = Number(await kvGet(atKey)) || 0; // klaim lama tanpa timestamp dianggap sudah kedaluwarsa
+          if (Date.now() - prevAt >= resetMs) {
+            // hanya SATU request yang boleh membuka ulang klaim untuk timestamp lama ini (anti klaim ganda)
+            const wonReopen = await kvSetNX(`questreopen:${eventId}:${questId}:${memberId}:${prevAt}`, 1);
+            if (wonReopen) await kvDel(claimKey);
+          }
+        }
+      }
 
       // Sama seperti claim-redeem-code: kunci klaim ATOMIK di awal, sebelum
       // verifikasi & pemberian reward apapun. Mencegah member yang spam
@@ -951,6 +986,8 @@ export default async function handler(req, res) {
       const marked = await kvSet(claimKey, status);
       if (!marked) return res.status(500).json({ error: 'Gagal mencatat klaim' });
 
+      if (status === 'approved') await kvSet(atKey, Date.now()); // dipakai reset harian/mingguan
+
       if (status === 'pending') {
         return res.status(200).json({ success: true, status: 'pending' });
       }
@@ -988,16 +1025,24 @@ export default async function handler(req, res) {
 
     try {
       const claimed = {};
+      const claimedAt = {};
       for (const qId of questIds) {
         const key = `questclaimed:${eventId}:${qId}:${memberId}`;
         const status = await kvGet(key);
+        if (status === 'approved') {
+          // dibaca event.html untuk menghitung reset harian/mingguan; klaim lama tanpa timestamp diisi sekarang
+          const atK = `questclaimedat:${eventId}:${qId}:${memberId}`;
+          let at = Number(await kvGet(atK)) || 0;
+          if (!at) { at = Date.now(); await kvSet(atK, at); }
+          claimedAt[qId] = at;
+        }
         // 'processing' adalah status transisi internal (lock sedang
         // diproses request lain saat ini juga) — jangan ditampilkan ke
         // client sebagai status quest yang valid, treat sebagai belum
         // diklaim supaya tombol tidak nyangkut di kondisi aneh.
         if (status && status !== 'processing') claimed[qId] = status;
       }
-      return res.status(200).json({ claimed });
+      return res.status(200).json({ claimed, claimedAt });
     } catch (e) {
       return res.status(500).json({ error: e.message });
     }
