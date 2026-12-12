@@ -48,7 +48,7 @@
     overflow: hidden;
   }
   .banner-layer { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
-  .banner-layer img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .banner-layer img, .banner-layer video { width: 100%; height: 100%; object-fit: cover; display: block; }
   /* Scrim: menggelapkan sisi kanan supaya nama & rank tetap terbaca di atas banner apa pun */
   .profile-head::after {
     content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
@@ -274,7 +274,7 @@ function profileMarkup({ fotoProfil, nama, rankId, rank, memberId, editable, act
     ? `<img class="profile-photo" src="${fotoProfil}" alt="Foto profil">`
     : `<div class="photo-placeholder">👤</div>`;
   const bannerLayer = equippedBanner
-    ? `<div class="banner-layer"><img src="${equippedBanner.icon}" alt=""></div>` : '';
+    ? `<div class="banner-layer">${equippedBanner.mediaType === 'video' ? `<video src="${equippedBanner.icon}" autoplay muted loop playsinline></video>` : `<img src="${equippedBanner.icon}" alt="">`}</div>` : '';
   const borderLayer = equippedBorder
     ? `<div class="photo-border-layer"><img src="${equippedBorder.icon}" alt=""></div>` : '';
   const bgLayer = equippedBackground

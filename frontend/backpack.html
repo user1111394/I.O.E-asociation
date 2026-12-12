@@ -44,7 +44,7 @@
     display: flex; align-items: center; justify-content: center;
     font-size: 1.6rem;
   }
-  .item-card .icon img { width: 100%; height: 100%; object-fit: cover; }
+  .item-card .icon img, .item-card .icon video, .modal-box .icon video { width: 100%; height: 100%; object-fit: cover; }
   .item-card .nama {
     font-size: 0.72rem; font-weight: 600; color: #fff;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -115,7 +115,7 @@
 
 const session = getIoeSession();
 let currentBackpack = [];
-let currentEquipped = { equippedBorder: null, equippedBackground: null };
+let currentEquipped = { equippedBorder: null, equippedBackground: null, equippedBanner: null };
 
 if (!session) {
   window.location.href = 'login.html';
@@ -147,6 +147,7 @@ async function loadBackpack() {
     currentBackpack = data.backpack || [];
     currentEquipped.equippedBorder = data.equippedBorder || null;
     currentEquipped.equippedBackground = data.equippedBackground || null;
+    currentEquipped.equippedBanner = data.equippedBanner || null;
 
     if (currentBackpack.length === 0) {
       area.innerHTML = `<div class="empty-state">🎒<br>Backpack masih kosong.<br>Yuk belanja di Shop!</div>`;
@@ -163,13 +164,18 @@ async function loadBackpack() {
 function isItemEquipped(item) {
   if (item.kategori === 'func-border') return currentEquipped.equippedBorder?.itemId === item.itemId;
   if (item.kategori === 'func-background') return currentEquipped.equippedBackground?.itemId === item.itemId;
+  if (item.kategori === 'func-banner') return currentEquipped.equippedBanner?.itemId === item.itemId;
   return false;
 }
 
+function itemMedia(item) {
+  if (!item.icon) return '🎁';
+  if (item.kategori === 'func-banner' && item.mediaType === 'video') return `<video src="${item.icon}" muted loop playsinline autoplay></video>`;
+  return `<img src="${item.icon}" alt="${escHtml(item.nama)}">`;
+}
+
 function renderItemCard(item) {
-  const iconInner = item.icon
-    ? `<img src="${item.icon}" alt="${escHtml(item.nama)}">`
-    : '🎁';
+  const iconInner = itemMedia(item);
   const equippedBadge = isItemEquipped(item) ? `<div class="equipped-badge">Dipakai</div>` : '';
   return `
     <div class="item-card" onclick="openModal('${item.itemId}')">
@@ -184,12 +190,10 @@ function openModal(itemId) {
   const item = currentBackpack.find(it => it.itemId === itemId);
   if (!item) return;
 
-  const iconInner = item.icon
-    ? `<img src="${item.icon}" alt="${escHtml(item.nama)}">`
-    : '🎁';
+  const iconInner = itemMedia(item);
 
-  const isFunc = item.kategori === 'func-border' || item.kategori === 'func-background';
-  const funcLabel = item.kategori === 'func-border' ? 'Border Akun' : 'Background Akun';
+  const isFunc = item.kategori === 'func-border' || item.kategori === 'func-background' || item.kategori === 'func-banner';
+  const funcLabel = item.kategori === 'func-border' ? 'Border Akun' : item.kategori === 'func-banner' ? 'Banner Akun' : 'Background Akun';
   const equipped = isItemEquipped(item);
 
   const funcTag = isFunc ? `<div class="func-tag">${funcLabel}</div><br>` : '';
@@ -232,8 +236,7 @@ async function doEquip(itemId) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Gagal memakai item');
 
-    if (data.slot === 'equippedBorder') currentEquipped.equippedBorder = data.equipped;
-    else currentEquipped.equippedBackground = data.equipped;
+    currentEquipped[data.slot] = data.equipped;
 
     closeModal();
     loadBackpack();
@@ -243,7 +246,7 @@ async function doEquip(itemId) {
 }
 
 async function doUnequip(itemId, kategori) {
-  const slot = kategori === 'func-border' ? 'equippedBorder' : 'equippedBackground';
+  const slot = kategori === 'func-border' ? 'equippedBorder' : kategori === 'func-banner' ? 'equippedBanner' : 'equippedBackground';
   try {
     const res = await fetch('/api/shop', {
       method: 'POST',
