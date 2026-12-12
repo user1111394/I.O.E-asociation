@@ -366,6 +366,7 @@ async function saLoadEventList() {
           </div>
           <div style="font-size:11px; color:#a0aec0; margin-top:4px;">${ev.desc || ''}</div>
           <div style="font-size:10px; color:#718096; margin-top:6px;">🎯 ${questCount} quest · 🪙 ${ev.coinName || 'koin'} · ⏳ ${daysLeft} hari lagi</div>
+          <button onclick="saOpenEditPool('${ev.id}')" style="margin-top:8px; background:rgba(255,210,63,0.12); border:1px solid rgba(255,210,63,0.35); color:#ffd23f; border-radius:6px; padding:5px 10px; font-size:11px; cursor:pointer;">🎁 Edit Hadiah Kado</button>
         </div>
       `;
     }).join('');
@@ -759,4 +760,143 @@ if (!saInjectEventExtraFields()) {
   saExtraObserver.observe(document.body, { childList: true, subtree: true });
 } else {
   saLoadDraftList();
+}
+
+
+/* ── Edit pool kado event yang SEDANG BERJALAN ──
+   Menyimpan langsung ke events/{id}/eventGachaPool (eventId tidak berubah, jadi klaim quest & progres pemain aman). */
+let saEditPoolEventId = null;
+let saEditPool = [];
+let saEditPoolSeq = 0;
+
+function saEditPoolEsc(x) { return saDraftEsc(x); }
+
+async function saOpenEditPool(eventId) {
+  try {
+    const { db } = await saGetEventFirebase();
+    const { ref, get } = window._eventDbFns;
+    const ev = (await get(ref(db, `events/${eventId}`))).val();
+    if (!ev) { alert('Event tidak ditemukan (mungkin sudah berakhir).'); return; }
+    const cur = ev.eventGachaPool ?? ev.xmasGachaPool ?? ev.gachaPool ?? [];
+    saEditPoolEventId = eventId;
+    saEditPool = (Array.isArray(cur) ? cur : Object.values(cur)).filter(Boolean).map(r => ({
+      id: 'ep' + (++saEditPoolSeq), type: r.type || 'eventcoin', value: r.value == null ? '' : String(r.value), weight: Number(r.weight) || 1,
+    }));
+    saGiftItems = null; // muat ulang supaya item yang baru dibuat ikut muncul
+    await saLoadGiftItems();
+    saEditPoolRender(ev.title);
+  } catch (e) { alert('Gagal membuka pool kado: ' + (e.message || e)); }
+}
+
+function saEditPoolItemSelect(r) {
+  const items = saGiftItems || [];
+  const opt = it => `<option value="${saEditPoolEsc(it.id)}" ${r.value === it.id ? 'selected' : ''}>${saEditPoolEsc(it.nama)}</option>`;
+  const only = items.filter(it => it.eventOnly), rest = items.filter(it => !it.eventOnly);
+  const missing = r.value && !items.some(it => it.id === r.value);
+  return `<select onchange="saEditPoolField('${r.id}','value',this.value)" style="flex:2; min-width:0; padding:7px; border-radius:6px; background:#1a1a2e; color:#fff; border:1px solid rgba(255,255,255,0.15); font-size:12px;">
+    <option value="">Pilih item…</option>
+    ${missing ? `<option value="${saEditPoolEsc(r.value)}" selected>⚠️ Item tidak ditemukan</option>` : ''}
+    ${only.length ? `<optgroup label="🎁 Khusus kado">${only.map(opt).join('')}</optgroup>` : ''}
+    ${rest.length ? `<optgroup label="Item toko biasa">${rest.map(opt).join('')}</optgroup>` : ''}
+  </select>`;
+}
+
+function saEditPoolRender(title) {
+  let ov = document.getElementById('sa-editpool-overlay');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'sa-editpool-overlay';
+    ov.style.cssText = 'position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; padding:12px;';
+    document.body.appendChild(ov);
+  }
+  if (title !== undefined) ov.dataset.title = title || '';
+  const f = 'padding:7px; border-radius:6px; background:#1a1a2e; color:#fff; border:1px solid rgba(255,255,255,0.15); font-size:12px;';
+  const rows = saEditPool.map(r => `
+    <div style="display:flex; gap:6px; align-items:center; margin-bottom:6px;">
+      <select onchange="saEditPoolField('${r.id}','type',this.value)" style="${f} flex:1.3; min-width:0;">
+        ${Object.entries(SA_GACHA_TYPES).map(([k, v]) => `<option value="${k}" ${r.type === k ? 'selected' : ''}>${v}</option>`).join('')}
+      </select>
+      ${r.type === 'item' ? saEditPoolItemSelect(r) : `<input type="text" inputmode="numeric" value="${saEditPoolEsc(r.value)}" placeholder="Jumlah koin" oninput="saEditPoolField('${r.id}','value',this.value,true)" style="${f} flex:1.2; min-width:0;">`}
+      <input type="number" min="1" value="${r.weight}" oninput="saEditPoolField('${r.id}','weight',this.value,true)" style="${f} width:58px;">
+      <span id="pct-${r.id}" style="font-size:10px; color:#a0aec0; width:36px; text-align:right;"></span>
+      <button onclick="saEditPoolRemove('${r.id}')" style="background:none; border:none; color:#ff6b6b; font-size:16px; cursor:pointer;">✕</button>
+    </div>`).join('');
+  ov.innerHTML = `
+    <div style="background:#12122a; border:1px solid rgba(255,255,255,0.15); border-radius:14px; padding:16px; width:100%; max-width:520px; max-height:88vh; overflow-y:auto;">
+      <div style="font-size:14px; font-weight:700; color:#fff;">🎁 Hadiah Kado — ${saEditPoolEsc(ov.dataset.title)}</div>
+      <div style="font-size:11px; color:#a0aec0; margin:4px 0 10px;">Mengubah event yang sedang berjalan. Kolom kanan = persen peluang (dari total bobot).</div>
+      ${rows || '<div style="font-size:12px; color:#a0aec0; padding:10px 0;">Belum ada hadiah.</div>'}
+      <button onclick="saEditPoolAdd()" style="width:100%; margin:6px 0 10px; padding:8px; border-radius:8px; background:rgba(0,212,170,0.1); border:1px solid rgba(0,212,170,0.35); color:#00d4aa; font-size:12px; cursor:pointer;">+ Tambah Hadiah</button>
+      <div style="display:flex; gap:8px;">
+        <button onclick="saEditPoolClose()" style="flex:1; padding:10px; border-radius:8px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#fff; cursor:pointer;">Batal</button>
+        <button id="sa-editpool-save" onclick="saEditPoolSave()" style="flex:2; padding:10px; border-radius:8px; background:linear-gradient(135deg,#ff5aa0,#7c5cff); border:none; color:#fff; font-weight:700; cursor:pointer;">Simpan Pool</button>
+      </div>
+    </div>`;
+  saEditPoolPct();
+}
+
+function saEditPoolPct() {
+  const total = saEditPool.reduce((a, r) => a + (Number(r.weight) > 0 ? Number(r.weight) : 0), 0);
+  for (const r of saEditPool) {
+    const el = document.getElementById('pct-' + r.id);
+    if (el) el.textContent = total > 0 && Number(r.weight) > 0 ? (Number(r.weight) / total * 100).toFixed(1) + '%' : '';
+  }
+}
+
+function saEditPoolField(id, field, value, noRender) {
+  const r = saEditPool.find(x => x.id === id);
+  if (!r) return;
+  if (field === 'weight') r.weight = Number(value);
+  else r[field] = value;
+  if (field === 'type') { r.value = ''; saEditPoolRender(); return; }
+  if (!noRender) saEditPoolPct();
+  else if (field === 'weight') saEditPoolPct();
+}
+
+function saEditPoolAdd() {
+  if (saEditPool.length >= 50) { alert('Maksimal 50 hadiah.'); return; }
+  saEditPool.push({ id: 'ep' + (++saEditPoolSeq), type: 'eventcoin', value: '', weight: 10 });
+  saEditPoolRender();
+}
+
+function saEditPoolRemove(id) {
+  saEditPool = saEditPool.filter(r => r.id !== id);
+  saEditPoolRender();
+}
+
+function saEditPoolClose() {
+  const ov = document.getElementById('sa-editpool-overlay');
+  if (ov) ov.remove();
+  saEditPoolEventId = null; saEditPool = [];
+}
+
+async function saEditPoolSave() {
+  if (saEditPool.length === 0) { alert('Pool tidak boleh kosong.'); return; }
+  for (let i = 0; i < saEditPool.length; i++) {
+    const r = saEditPool[i], n = i + 1, v = String(r.value == null ? '' : r.value).trim();
+    if (r.type === 'item') {
+      if (!v) { alert(`Hadiah #${n}: pilih item dari dropdown.`); return; }
+      if (!(saGiftItems || []).some(it => it.id === v)) { alert(`Hadiah #${n}: item sudah tidak ada di toko, pilih item lain.`); return; }
+    } else if (!/^\d+$/.test(v) || parseInt(v, 10) < 1 || parseInt(v, 10) > 1000000) {
+      alert(`Hadiah #${n}: jumlah koin harus bilangan bulat 1–1.000.000.`); return;
+    }
+    if (!(Number(r.weight) > 0) || Number(r.weight) > 1000000) { alert(`Hadiah #${n}: bobot harus lebih dari 0.`); return; }
+  }
+  const clean = saEditPool.map(r => ({
+    type: r.type,
+    value: r.type === 'item' ? String(r.value).trim() : parseInt(String(r.value).trim(), 10),
+    weight: Number(r.weight),
+  }));
+  const btn = document.getElementById('sa-editpool-save');
+  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan…'; }
+  try {
+    const { db } = await saGetEventFirebase();
+    const { ref, set } = window._eventDbFns;
+    await set(ref(db, `events/${saEditPoolEventId}/eventGachaPool`), clean);
+    saEditPoolClose();
+    alert('Pool kado tersimpan. Berlaku untuk kado berikutnya yang dibuka.');
+  } catch (e) {
+    alert('Gagal menyimpan: ' + (e.message || e));
+    if (btn) { btn.disabled = false; btn.textContent = 'Simpan Pool'; }
+  }
 }
