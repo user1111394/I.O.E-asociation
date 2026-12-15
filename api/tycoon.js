@@ -36,7 +36,7 @@ const GROUPS = [
   [handleCatchPet, ['get-catchpet-state', 'flee-nearby-pets', 'attempt-catch', 'upgrade-catch-tool', 'repair-catch-tool']],
   [handlePetBarn, ['get-petbarn-state', 'upgrade-barn', 'feed-pet', 'clean-pet', 'pet-the-pet', 'collect-yield']],
   [handleChristmas, ['water-xmas-tree', 'get-xmas-tree-state', 'craft-ornament', 'install-ornament', 'open-gift', 'place-star']],
-  [handleNewYear, ['get-newyear-state', 'craft-firework', 'launch-firework']],
+  [handleNewYear, ['get-newyear-state', 'buy-ny-material', 'craft-firework', 'collect-firework', 'launch-firework']],
 ];
 const ROUTES = new Map(GROUPS.flatMap(([fn, names]) => names.map((n) => [n, fn])));
 
