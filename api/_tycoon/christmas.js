@@ -180,7 +180,53 @@ export function rollReward(pool, eventCoinName) {
   for (const p of pool) { x -= p.weight; if (x < 0) { pick = p; break; } }
   const name = pick.type === 'item' ? pick.name
     : pick.type === 'eventcoin' ? String(eventCoinName || 'Koin Event').slice(0, 40) : 'Koin Global';
-  return { type: pick.type, amount: pick.amount, name };
+  return pick.type === 'item' ? { type: pick.type, amount: pick.amount, name, itemId: pick.itemId } : { type: pick.type, amount: pick.amount, name };
+}
+
+// ── Hadiah ITEM dari pool (dipakai bersama: kado Natal & kembang api Tahun Baru) ──
+// Cocokkan item pool dengan shop:items; item yang sudah dihapus dari toko dibuang dari undian.
+export async function resolvePoolItems(pool) {
+  let shopItems = [];
+  if (pool.some(p => p.type === 'item')) {
+    const all = await kvGet('shop:items');
+    shopItems = Array.isArray(all) ? all : [];
+    pool = pool.filter(p => p.type !== 'item' || shopItems.some(it => it.id === p.itemId));
+    pool.forEach(p => { if (p.type === 'item') p.name = String(shopItems.find(it => it.id === p.itemId).nama || p.itemId).slice(0, 40); });
+  }
+  return { pool, shopItems };
+}
+
+// Lengkapi hasil undian bertipe item dengan data tampilan (ikon, jenis media, kategori).
+export function attachItemInfo(rw, shopItems) {
+  if (rw.type === 'item' && rw.itemId) {
+    const it = shopItems.find(x => x.id === rw.itemId);
+    if (it) { rw.icon = it.icon || null; rw.mediaType = it.mediaType || 'image'; rw.kategori = it.kategori || 'save'; }
+  }
+  return rw;
+}
+
+// Masukkan item hadiah ke backpack:{memberId} (format sama dengan pembelian di shop.js; maks 100 per jenis).
+// Mengembalikan isi backpack SEBELUMNYA (untuk dipulihkan kalau langkah berikutnya gagal), atau null kalau tidak ada item.
+export async function grantItemsToBackpack(memberId, rewards, shopItems) {
+  const itemRewards = rewards.filter(r => r.type === 'item' && r.itemId);
+  if (itemRewards.length === 0) return null;
+  const bp = await kvGet(`backpack:${memberId}`);
+  const before = Array.isArray(bp) ? bp : [];
+  const next = before.map(x => ({ ...x }));
+  for (const rw of itemRewards) {
+    const it = shopItems.find(x => x.id === rw.itemId);
+    if (!it) continue;
+    const ex = next.find(x => x.itemId === rw.itemId);
+    if (ex) ex.quantity = Math.min((ex.quantity || 0) + 1, 100);
+    else next.push({ itemId: it.id, nama: it.nama, icon: it.icon, deskripsi: it.deskripsi || '', kategori: it.kategori || 'save', mediaType: it.mediaType || 'image', quantity: 1 });
+  }
+  if (!(await kvSet(`backpack:${memberId}`, next))) throw new Error('backpack');
+  return before;
+}
+
+export async function restoreBackpack(memberId, before) {
+  if (!before) return;
+  try { await kvSet(`backpack:${memberId}`, before); } catch (e) { /* best effort */ }
 }
 
 export async function handleChristmas(ctx, res) {
@@ -364,25 +410,14 @@ export async function handleChristmas(ctx, res) {
       try { ev = await loadEvent(eventId); } catch (e) { return res.status(502).json({ error: 'Tidak bisa membaca data event. Coba lagi.' }); }
       if (!ev) return res.status(404).json({ error: 'Event tidak ditemukan atau sudah berakhir.' });
       let pool = sanitizeGachaPool(pickGachaPool(ev)); // sumber tepercaya; body.gachaPool diabaikan
-      // Hadiah item: cocokkan dengan shop:items. Item yang sudah dihapus dari toko dibuang dari undian.
-      let shopItems = [];
-      if (pool.some(p => p.type === 'item')) {
-        const all = await kvGet('shop:items');
-        shopItems = Array.isArray(all) ? all : [];
-        pool = pool.filter(p => p.type !== 'item' || shopItems.some(it => it.id === p.itemId));
-        pool.forEach(p => { if (p.type === 'item') p.name = String(shopItems.find(it => it.id === p.itemId).nama || p.itemId).slice(0, 40); });
-      }
+      const resolved = await resolvePoolItems(pool); // hadiah item: cocokkan dengan shop:items
+      pool = resolved.pool; const shopItems = resolved.shopItems;
       if (pool.length === 0) return res.status(400).json({ error: 'Event ini belum punya hadiah kado.' });
 
       const rewards = [];
       const n = Math.min(state.ornamentsInstalled, MAX_GIFTS_PER_OPEN);
       for (let i = 0; i < n; i++) {
-        const rw = rollReward(pool, ev.coinName);
-        if (rw.type === 'item') {
-          const pk = pool.find(p => p.type === 'item' && p.name === rw.name);
-          const it = pk && shopItems.find(x => x.id === pk.itemId);
-          if (it) { rw.itemId = it.id; rw.icon = it.icon || null; rw.mediaType = it.mediaType || 'image'; rw.kategori = it.kategori || 'save'; }
-        }
+        const rw = attachItemInfo(rollReward(pool, ev.coinName), shopItems);
         rewards.push(rw);
       }
 
@@ -403,29 +438,16 @@ export async function handleChristmas(ctx, res) {
       const next = { ...state, ornamentsInstalled: 0, giftsReadyAt: null, giftsEventId: null, starPlaced: false }; // bintang habis dipakai
       if (!(await kvSet(stateKey, next))) return res.status(500).json({ error: 'Gagal menyimpan. Coba lagi.' });
       const credited = [];
-      const itemRewards = rewards.filter(r => r.type === 'item' && r.itemId);
       let backpackBefore = null;
       try {
-        // item hadiah -> backpack:{memberId} (format sama dengan pembelian di shop.js; maks 100 per jenis)
-        if (itemRewards.length > 0) {
-          const bp = await kvGet(`backpack:${memberId}`);
-          backpackBefore = Array.isArray(bp) ? bp : [];
-          const bpNew = backpackBefore.map(x => ({ ...x }));
-          for (const rw of itemRewards) {
-            const it = shopItems.find(x => x.id === rw.itemId);
-            const ex = bpNew.find(x => x.itemId === rw.itemId);
-            if (ex) ex.quantity = Math.min((ex.quantity || 0) + 1, 100);
-            else bpNew.push({ itemId: it.id, nama: it.nama, icon: it.icon, deskripsi: it.deskripsi || '', kategori: it.kategori || 'save', mediaType: it.mediaType || 'image', quantity: 1 });
-          }
-          if (!(await kvSet(`backpack:${memberId}`, bpNew))) throw new Error('backpack');
-        }
+        backpackBefore = await grantItemsToBackpack(memberId, rewards, shopItems); // item hadiah -> backpack
         const balances = {};
         if (evSum > 0) { balances.eventcoin = Number(await kvCmd('incrby', evKey, evSum)); credited.push([evKey, evSum]); }
         if (glSum > 0) { balances.globalcoin = Number(await kvCmd('incrby', glKey, glSum)); credited.push([glKey, glSum]); }
         return res.status(200).json({ success: true, rewards, balances });
       } catch (e) {
         for (const [k, a] of credited) { try { await kvCmd('decrby', k, a); } catch (e2) { /* best effort */ } }
-        if (backpackBefore) { try { await kvSet(`backpack:${memberId}`, backpackBefore); } catch (e2) { /* best effort */ } }
+        await restoreBackpack(memberId, backpackBefore);
         await kvSet(stateKey, state);
         return res.status(500).json({ error: 'Gagal memberikan hadiah. Coba lagi.' });
       }
