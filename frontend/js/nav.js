@@ -15,6 +15,7 @@ const IOE_PAGES = [
   { href:'search-member.html',icon:'🔍', label:'Cari Member',   section:'Member' },
   { href:'chat.html',        icon:'💬', label:'Chat Publik',    section:'Komunitas' },
   { href:'event.html',       icon:'🎉', label:'Event',          section:'Komunitas' },
+  { href:'eventshop.html',   icon:'🏪', label:'Toko Event',     section:'Komunitas' },
   { href:'shop.html',        icon:'🛒', label:'Shop',           section:'Komunitas' },
   { href:'gacha.html',       icon:'🎡', label:'Spin Wheel',     section:'Komunitas' },
   { href:'backpack.html',    icon:'🎒', label:'Backpack',       section:'Komunitas' },
