@@ -267,6 +267,8 @@ async function saCreateEvent() {
       questsObj[q.id] = questData;
     });
 
+    const nyConfig = saReadNewYearConfig(questsObj); // null bila bukan event Tahun Baru; melempar Error bila salah isi
+
     const { db } = await saGetEventFirebase();
     const { ref, set } = window._eventDbFns;
 
@@ -289,6 +291,7 @@ async function saCreateEvent() {
       quests: questsObj,
       days,
       eventGachaPool: gachaPoolClean, // satu pool untuk semua gacha event (kado Natal, kembang api Tahun Baru); kosong -> tidak tersimpan
+      ...(nyConfig ? { newyear: nyConfig } : {}), // konfigurasi Tahun Baru (hari buka, slot, bahan, jenis); ikut tersalin saat publish
       draftCreatedAt: now
     });
 
@@ -305,6 +308,7 @@ async function saCreateEvent() {
     if (mascotInput) mascotInput.value = '';
     const dlgEl = document.getElementById('sa-event-mascot-dialogue'); if (dlgEl) dlgEl.value = '';
     saMinigameChoice = 'none';
+    { const o = document.getElementById('sa-ny-openday'), sl = document.getElementById('sa-ny-slots'); if (o) o.value = 3; if (sl) sl.value = 3; saResetNewYearJson(); saSyncNewYearPanel(); }
     saGachaPool = [];
     saRenderGachaList();
     saQuestDraft = [];
@@ -544,12 +548,90 @@ function saInjectEventExtraFields() {
     questList.parentNode.insertBefore(panel, questList);
     saRenderMinigamePanel();
   }
+
+  // Panel konfigurasi Tahun Baru: hanya tampil kalau minigame 'Kembang Api Tahun Baru' dipilih.
+  if (!document.getElementById('sa-newyear-panel')) {
+    const ny = document.createElement('div');
+    ny.id = 'sa-newyear-panel';
+    ny.style.cssText = 'display:none; margin:0 0 10px; padding:10px; border:1px dashed rgba(255,90,160,0.5); border-radius:8px; background:rgba(255,90,160,0.05);';
+    ny.innerHTML = `
+      <div style="font-size:12px; font-weight:600; color:#ff5aa0; margin-bottom:6px;">🎆 Pengaturan Kembang Api Tahun Baru</div>
+      <label style="font-size:11px; color:#a0aec0;">Kembang api bisa dinyalakan mulai hari ke-</label>
+      <input type="number" id="sa-ny-openday" min="1" max="90" value="3" style="${inputStyle}">
+      <div style="font-size:10px; color:#718096; margin:-4px 0 8px;">Hari ke-1 = TANGGAL (WIB) saat event dipublish, dihitung per hari kalender WIB. Contoh: publish 26 Des, isi 6 -> bisa dinyalakan 31 Des. Jam nyala tetap 18:00-23:59 WIB. Publish sebelum tengah malam!</div>
+      <label style="font-size:11px; color:#a0aec0;">Jumlah slot crafting (1-6)</label>
+      <input type="number" id="sa-ny-slots" min="1" max="6" value="3" style="${inputStyle}">
+      <label style="font-size:11px; color:#a0aec0;">Katalog bahan &amp; jenis kembang api (JSON, sudah terisi default)</label>
+      <textarea id="sa-ny-json" rows="12" spellcheck="false" style="${inputStyle} font-family:monospace; font-size:10.5px; line-height:1.4;"></textarea>
+      <div style="font-size:10px; color:#718096;">materials: id (huruf kecil/angka/_), name, icon, price (koin event). tiers: id, name, icon, coin, minutes (durasi crafting), draws (jumlah undian), finale, needs {idBahan: jumlah}.</div>
+      <button type="button" onclick="saResetNewYearJson()" style="margin-top:6px; font-size:10px; padding:3px 8px; border-radius:6px; background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.2); color:#cbd5e0;">Kembalikan default</button>`;
+    questList.parentNode.insertBefore(ny, questList);
+    saResetNewYearJson();
+    saSyncNewYearPanel();
+  }
   return true;
+}
+
+const SA_NY_DEFAULT = {
+  materials: [
+    { id: 'mesiu', name: 'Bubuk Mesiu', icon: '💥', price: 10 },
+    { id: 'kertas', name: 'Kertas', icon: '📜', price: 6 },
+    { id: 'sumbu', name: 'Sumbu', icon: '🧵', price: 4 },
+  ],
+  tiers: [
+    { id: 'kecil', name: 'Kembang Api Kecil', icon: '🎇', coin: 50, minutes: 30, draws: 1, finale: false, needs: { mesiu: 1, kertas: 1, sumbu: 1 } },
+    { id: 'sedang', name: 'Kembang Api Sedang', icon: '🎆', coin: 100, minutes: 120, draws: 3, finale: false, needs: { mesiu: 2, kertas: 2, sumbu: 2 } },
+    { id: 'besar', name: 'Kembang Api Besar', icon: '🌟', coin: 150, minutes: 360, draws: 6, finale: true, needs: { mesiu: 3, kertas: 3, sumbu: 3 } },
+  ],
+};
+
+function saResetNewYearJson() {
+  const el = document.getElementById('sa-ny-json');
+  if (el) el.value = JSON.stringify(SA_NY_DEFAULT, null, 2);
+}
+
+function saSyncNewYearPanel() {
+  const el = document.getElementById('sa-newyear-panel');
+  if (el) el.style.display = saMinigameChoice === 'newyear-firework' ? 'block' : 'none';
+}
+
+// Dibaca saat simpan draft. Mengembalikan null kalau event ini bukan event Tahun Baru; melempar Error bila isinya salah.
+// (Server tetap menyanitasi ulang semuanya; pengecekan di sini hanya supaya admin langsung tahu kesalahannya.)
+function saReadNewYearConfig(questsObj) {
+  const isNY = saMinigameChoice === 'newyear-firework' || Object.values(questsObj || {}).some(q => q.minigameType === 'newyear-firework');
+  if (!isNY) return null;
+  const openDay = Number(document.getElementById('sa-ny-openday').value);
+  const slots = Number(document.getElementById('sa-ny-slots').value);
+  if (!Number.isInteger(openDay) || openDay < 1 || openDay > 90) throw new Error('Tahun Baru: hari buka harus bilangan bulat 1-90.');
+  if (!Number.isInteger(slots) || slots < 1 || slots > 6) throw new Error('Tahun Baru: jumlah slot harus 1-6.');
+  let cfg;
+  try { cfg = JSON.parse(document.getElementById('sa-ny-json').value); }
+  catch (e) { throw new Error('Tahun Baru: JSON katalog tidak valid (' + e.message + ').'); }
+  if (!cfg || !Array.isArray(cfg.materials) || cfg.materials.length === 0) throw new Error('Tahun Baru: materials harus berupa daftar dan tidak boleh kosong.');
+  if (!Array.isArray(cfg.tiers) || cfg.tiers.length === 0) throw new Error('Tahun Baru: tiers harus berupa daftar dan tidak boleh kosong.');
+  const ids = new Set();
+  for (const m of cfg.materials) {
+    if (!m || !/^[a-z0-9_]{1,24}$/.test(String(m.id || ''))) throw new Error('Tahun Baru: id bahan harus huruf kecil/angka/_ (maks 24).');
+    if (ids.has(m.id)) throw new Error('Tahun Baru: id bahan kembar: ' + m.id);
+    ids.add(m.id);
+    if (!m.name || !Number.isInteger(m.price) || m.price < 0) throw new Error('Tahun Baru: bahan "' + m.id + '" perlu name dan price bilangan bulat >= 0.');
+  }
+  const tids = new Set();
+  for (const t of cfg.tiers) {
+    if (!t || !/^[a-z0-9_]{1,24}$/.test(String(t.id || ''))) throw new Error('Tahun Baru: id jenis kembang api harus huruf kecil/angka/_.');
+    if (tids.has(t.id)) throw new Error('Tahun Baru: id jenis kembar: ' + t.id);
+    tids.add(t.id);
+    if (!t.name || !Number.isInteger(t.coin) || t.coin < 0) throw new Error('Tahun Baru: jenis "' + t.id + '" perlu name dan coin bilangan bulat >= 0.');
+    if (!Number.isInteger(t.minutes) || t.minutes < 0 || !Number.isInteger(t.draws) || t.draws < 1) throw new Error('Tahun Baru: jenis "' + t.id + '" perlu minutes >= 0 dan draws >= 1.');
+    for (const k of Object.keys(t.needs || {})) if (!ids.has(k)) throw new Error('Tahun Baru: jenis "' + t.id + '" membutuhkan bahan tak dikenal: ' + k);
+  }
+  return { openDay, slots, materials: cfg.materials, tiers: cfg.tiers };
 }
 
 // Gambar ulang daftar centang (select tidak disentuh, jadi pilihannya tidak ter-reset).
 // Hanya quest bertipe 'minigame' yang ditampilkan.
 function saRenderMinigamePanel() {
+  saSyncNewYearPanel();
   const box = document.getElementById('sa-global-minigame-quests');
   if (!box) return;
   const sel = document.getElementById('sa-global-minigame-type');
