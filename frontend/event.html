@@ -1133,39 +1133,107 @@
 
   // Animasi peluncuran: roket naik (0,8 dtk) -> ledakan partikel (1 dtk) -> daftar hadiah (showXmasRewards).
   // Mengembalikan Promise yang selesai setelah overlay dibersihkan dan hadiah ditampilkan.
-  function playFireworkAnimation(rewards) {
+  function playFireworkAnimation(rewards, opts) {
     return new Promise((resolve) => {
       const ov = document.createElement('div');
       ov.className = 'fw-overlay';
-      const finish = () => { ov.remove(); try { showXmasRewards(rewards || []); } finally { resolve(); } };
+      let done = false, raf = 0;
+      const finish = () => {
+        if (done) return; done = true; cancelAnimationFrame(raf);
+        ov.remove(); try { showXmasRewards(rewards || []); } finally { resolve(); }
+      };
       // pengguna meminta gerakan dikurangi -> lewati animasi, langsung ke hadiah
       if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return finish();
 
-      const rocket = document.createElement('div');
-      rocket.className = 'fw-rocket';
-      rocket.textContent = '🚀';
-      ov.appendChild(rocket);
+      const cv = document.createElement('canvas');
+      cv.style.cssText = 'position:absolute; inset:0; width:100%; height:100%;';
+      ov.appendChild(cv);
       document.body.appendChild(ov);
+      const ctx = cv.getContext('2d');
+      if (!ctx) return finish();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const W = window.innerWidth, H = window.innerHeight;
+      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+      ctx.scale(dpr, dpr);
 
-      setTimeout(() => { // roket sampai atas -> sembunyikan, ledakkan partikel
-        rocket.remove();
-        const boom = document.createElement('div');
-        boom.className = 'fw-explosion';
-        const icons = ['✨', '🎇', '🎆'];
-        const N = 14;
-        for (let i = 0; i < N; i++) {
-          const a = (i / N) * Math.PI * 2 + (Math.random() - 0.5) * 0.4; // tersebar rata ke segala arah
-          const d = 90 + Math.random() * 90;                              // jarak 90-180 px
-          const s = document.createElement('span');
-          s.textContent = icons[i % icons.length];
-          s.style.setProperty('--dx', Math.round(Math.cos(a) * d) + 'px');
-          s.style.setProperty('--dy', Math.round(Math.sin(a) * d) + 'px');
-          s.style.animationDelay = (Math.random() * 0.12).toFixed(2) + 's';
-          boom.appendChild(s);
+      const hasItem = (rewards || []).some(r => r && r.type === 'item') || !!(opts && opts.finale); // dapat item / kembang api besar -> penutup emas lebih besar
+      const palettes = [
+        ['#ff5aa0', '#ffd23f', '#ffffff'],
+        ['#00d4aa', '#7c5cff', '#ffffff'],
+        ['#ff8a3d', '#ffd23f', '#ff5a5a'],
+      ];
+      const GOLD = ['#ffd23f', '#fff1b0', '#ffffff', '#ffb347'];
+      const MAX_PARTS = 420; // batas supaya tetap mulus di HP biasa
+      const parts = [], rockets = [];
+      const rnd = (a, b) => a + Math.random() * (b - a);
+      const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+      function burst(x, y, kind, colors, scale) {
+        const n = ({ peony: 64, ring: 48, willow: 56, finale: 96 })[kind] || 60;
+        for (let i = 0; i < n && parts.length < MAX_PARTS; i++) {
+          const a = kind === 'ring' ? (i / n) * Math.PI * 2 : Math.random() * Math.PI * 2;
+          const sp = (kind === 'ring' ? 3.6 : kind === 'willow' ? rnd(1.2, 3.2) : rnd(1.5, 5.2)) * scale;
+          parts.push({
+            x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+            life: 0, max: kind === 'willow' ? rnd(1.6, 2.4) : rnd(0.9, 1.5),
+            g: kind === 'willow' ? 0.045 : 0.03, color: pick(colors), r: rnd(1.2, 2.4), spark: kind !== 'ring',
+          });
         }
-        ov.appendChild(boom);
-        setTimeout(finish, 1000); // ledakan memudar -> bersihkan -> hadiah
-      }, 800);
+      }
+
+      function launch(x, ty, delay, colors, kind) {
+        rockets.push({ x, y: H + 10, ty, at: delay, colors, kind, vy: -(H - ty) / 0.62, started: false, boomed: false });
+      }
+      launch(W * 0.30, H * 0.30, 0,    palettes[0], 'peony');
+      launch(W * 0.70, H * 0.26, 420,  palettes[1], 'ring');
+      launch(W * 0.50, H * 0.34, 820,  palettes[2], 'willow');
+      launch(W * 0.50, H * 0.24, 1500, hasItem ? GOLD : palettes[0], 'finale');
+      const END_AT = 3300;
+
+      const t0 = performance.now();
+      let last = t0;
+      function frame(now) {
+        if (done) return;
+        const t = now - t0, dt = Math.min((now - last) / 1000, 0.05); last = now;
+        // pudar jejak: hapus sebagian piksel lama (kanvas tetap transparan, latar overlay terlihat)
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.fillRect(0, 0, W, H);
+        ctx.globalCompositeOperation = 'lighter';
+
+        for (const r of rockets) {
+          if (r.boomed || t < r.at) continue;
+          r.y += r.vy * dt;
+          if (Math.random() < 0.9 && parts.length < MAX_PARTS) {
+            parts.push({ x: r.x + rnd(-1.5, 1.5), y: r.y + 4, vx: rnd(-0.3, 0.3), vy: rnd(0.4, 1.2), life: 0, max: rnd(0.25, 0.5), g: 0.02, color: '#ffd9a0', r: 1.4, spark: false });
+          }
+          ctx.beginPath(); ctx.arc(r.x, r.y, 2.6, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+          if (r.y <= r.ty) {
+            r.boomed = true;
+            burst(r.x, r.y, r.kind, r.colors, r.kind === 'finale' ? (hasItem ? 1.25 : 1.05) : 1);
+            if (r.kind === 'finale' && hasItem) burst(r.x, r.y, 'ring', GOLD, 1.1);
+          }
+        }
+
+        for (let i = parts.length - 1; i >= 0; i--) {
+          const p = parts[i];
+          p.life += dt;
+          if (p.life >= p.max) { parts.splice(i, 1); continue; }
+          p.vx *= 0.985; p.vy = p.vy * 0.985 + p.g;
+          p.x += p.vx * 60 * dt; p.y += p.vy * 60 * dt;
+          const k = 1 - p.life / p.max;
+          ctx.globalAlpha = Math.max(0, k);
+          ctx.fillStyle = p.color;
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (p.spark ? 0.6 + k * 0.6 : 1), 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        if (t >= END_AT && parts.length === 0) { setTimeout(finish, 250); return; }
+        raf = requestAnimationFrame(frame);
+      }
+      raf = requestAnimationFrame(frame);
+      setTimeout(finish, 6000); // pengaman: apa pun yang terjadi, hadiah tetap ditampilkan
+      ov.addEventListener('click', finish); // ketuk untuk lewati
     });
   }
 
@@ -1192,50 +1260,44 @@
         <div class="ny-status"></div>
         <div class="xmas-msg"></div>
         <div class="xmas-actions">
-          <button type="button" class="xmas-btn" data-act="craft" disabled>🛠️ Craft Kembang Api (50 🪙)</button>
           <button type="button" class="xmas-btn alt" data-act="launch" disabled>🚀 Nyalakan Kembang Api</button>
+          <button type="button" class="xmas-btn" data-act="shop">🏪 Toko &amp; Bengkel</button>
         </div>
       </div>`;
     document.body.appendChild(overlay);
     const q = (s) => overlay.querySelector(s);
     const rowEl = q('.ny-row'), statsEl = q('.xmas-stats'), statusEl = q('.ny-status'), msgEl = q('.xmas-msg');
-    const craftBtn = q('[data-act="craft"]'), launchBtn = q('[data-act="launch"]');
+    const launchBtn = q('[data-act="launch"]'), shopBtn = q('[data-act="shop"]');
     let st = null, busy = false, alive = true, offset = 0;
 
     const say = (t, err) => { msgEl.textContent = t || ''; msgEl.className = 'xmas-msg' + (err ? ' err' : ''); };
-    // Malam = 18:00-23:59 WIB (UTC+7), dihitung dari jam SERVER (serverNow) supaya akurat dan tetap
-    // berubah sendiri saat panel terbuka lama. Aturannya sama dengan backend; nilai isNight dari
-    // backend dipakai sebagai cadangan. Server tetap menolak kalau di luar jam malam.
-    const isNightNow = () => st && st.serverNow
-      ? new Date(Date.now() + offset + 7 * 3600 * 1000).getUTCHours() >= 18
-      : !!(st && st.isNight);
+    const serverNow = () => Date.now() + offset;
+    // Malam = 18:00-23:59 WIB (UTC+7), dihitung dari jam SERVER supaya akurat dan berubah sendiri saat panel terbuka lama.
+    // Aturan hari buka & malam sama dengan backend; server tetap menolak kalau belum waktunya.
+    const isNightNow = () => new Date(serverNow() + 7 * 3600 * 1000).getUTCHours() >= 18;
+    const fmtWib = (ts) => { const d = new Date(ts + 7 * 3600 * 1000), p2 = (n) => String(n).padStart(2, '0'); return `${d.getUTCDate()}/${d.getUTCMonth() + 1} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())} WIB`; };
 
     function render() {
       if (!st) return;
-      const night = isNightNow();
-      rowEl.textContent = '🎇'.repeat(Math.min(st.crafted || 0, 12));
-      statsEl.textContent = `Kembang Api Dibuat: ${st.crafted || 0} | Sudah Dinyalakan: ${st.launched || 0}`;
-      statusEl.textContent = night ? '✅ Waktu Nyala (Malam)' : '⏳ Tunggu Malam (18:00-23:59)';
-      statusEl.className = 'ny-status ' + (night ? 'on' : 'off');
-      craftBtn.textContent = `🛠️ Craft Kembang Api (${st.craftCost || 50} 🪙)`;
-      craftBtn.disabled = busy || IS_PREVIEW;
-      launchBtn.disabled = busy || IS_PREVIEW || !(st.crafted > 0) || !night;
+      const tiers = (st.config && st.config.tiers) || [];
+      const ready = (st.state && st.state.ready) || {};
+      const total = Object.values(ready).reduce((a, n) => a + n, 0);
+      const dayOpen = serverNow() >= st.openAt, night = isNightNow();
+      rowEl.textContent = tiers.map(t => (t.icon || '🎆').repeat(Math.min(ready[t.id] || 0, 6))).join(' ');
+      statsEl.textContent = `Siap Nyala: ${total}` + tiers.filter(t => ready[t.id]).map(t => ` · ${t.icon || '🎆'}${ready[t.id]}`).join('') + ` | Sudah Dinyalakan: ${st.launched || 0}`;
+      if (!dayOpen) { statusEl.textContent = `⏳ Dibuka ${fmtWib(st.openAt)} (hari ke-${st.config.openDay})`; }
+      else statusEl.textContent = night ? '✅ Waktu Nyala (Malam)' : '⏳ Tunggu Malam (18:00-23:59)';
+      statusEl.className = 'ny-status ' + (dayOpen && night ? 'on' : 'off');
+      launchBtn.disabled = busy || IS_PREVIEW || !(total > 0) || !dayOpen || !night;
+      shopBtn.disabled = busy;
     }
 
-    craftBtn.addEventListener('click', async () => {
-      if (busy) return;
-      busy = true; render(); say('⏳ Memproses...');
-      const { ok, data } = await xmasApi('craft-firework', { eventId });
-      busy = false;
-      if (!alive) return;
-      if (!ok) { say(data.error || 'Gagal membuat kembang api. Coba lagi nanti.', true); render(); return; }
-      st.crafted = data.crafted;
-      say(`✅ Kembang api dibuat! Sisa koin: ${data.coinsLeft} 🪙`);
-      render();
+    shopBtn.addEventListener('click', () => {
+      if (IS_PREVIEW) { say('👀 Preview: halaman toko tidak dibuka'); return; }
+      location.href = 'eventshop.html?eventId=' + encodeURIComponent(eventId);
     });
 
-    // Nyalakan: spinner -> API -> hasil gacha lewat showXmasRewards (daftar teks yang sama dengan kado Natal).
-    // Daftar hadiah dibaca server dari event, bukan dikirim browser.
+    // Nyalakan: spinner -> API -> animasi -> daftar hadiah (showXmasRewards). Pool hadiah dibaca server dari event.
     launchBtn.addEventListener('click', async () => {
       if (busy) return;
       busy = true; render();
@@ -1247,10 +1309,10 @@
       busy = false;
       if (!alive) return;
       if (!ok) { closeBtn.disabled = false; say(data.error || 'Gagal menyalakan kembang api. Coba lagi nanti.', true); render(); return; }
-      st.crafted = data.crafted; st.launched = data.launched;
-      say('🎆 Kembang api menyala!');
+      st.state = data.state || st.state; st.launched = data.launched;
+      say(`🎆 ${data.fired || ''} kembang api menyala!`);
       render();
-      await playFireworkAnimation(data.rewards || []); // roket -> ledakan -> showXmasRewards
+      await playFireworkAnimation(data.rewards || [], { finale: !!data.finale }); // roket -> ledakan -> showXmasRewards
       closeBtn.disabled = false;
     });
 
@@ -1260,11 +1322,12 @@
 
     (async () => {
       if (IS_PREVIEW) { // preview: data contoh, server tidak dipanggil
-        st = { crafted: 2, launched: 1, craftCost: 50, isNight: false };
+        st = { config: { openDay: 3, tiers: [{ id: 'kecil', icon: '🎇' }, { id: 'sedang', icon: '🎆' }, { id: 'besar', icon: '🌟' }] },
+               state: { ready: { kecil: 2, sedang: 1 } }, launched: 1, openAt: 0, serverNow: Date.now() };
         say('👀 Preview: server tidak dipanggil');
         return render();
       }
-      const { ok, data } = await xmasApi('get-newyear-state');
+      const { ok, data } = await xmasApi('get-newyear-state', { eventId });
       if (!alive) return;
       if (!ok) { statsEl.textContent = 'Gagal memuat kembang api'; say(data.error || 'Coba lagi nanti.', true); return; }
       st = data;
